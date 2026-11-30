@@ -184,6 +184,20 @@ def test_the_data_line_counts_the_orders_the_sample_holds(
     assert out.splitlines()[3].endswith("from the first 3 orders")
 
 
+def test_without_an_order_count_the_command_asks_for_its_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[int] = []
+
+    def three(dataset: Dataset, count: int) -> Dataset:
+        asked.append(count)
+        return first_orders(dataset, 3)
+
+    monkeypatch.setattr(ontology, "first_orders", three)
+    assert run()[0] == 0
+    assert asked == [ontology.DEFAULT_ORDERS]
+
+
 def test_cut_shapes_exit_1_with_one_line_on_stderr(tmp_path: Path) -> None:
     folder = copy_folder(tmp_path)
     shapes = folder / "shapes.ttl"

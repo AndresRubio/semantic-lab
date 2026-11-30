@@ -53,6 +53,11 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   after a change to the data shapes. It takes about twelve minutes on ten cores, so it is no part
   of the suite. It exits 0 when every rule is caught, 1 when one survives, and 2 when the
   shapes as they are already fail a check.
+- `uv run python -m tests.support.mutate_mapping` [read-only]: makes every mechanical edit of
+  `ontology/mapping.yaml` that `tests/guards/test_mapping_mutants.py` tries and prints how many
+  each check refuses, on the 200 orders the ontology command exports. The test holds the
+  verdict, and this run is where the counts in `measured-facts.md` come from. It takes about a
+  minute and a half on one core. It exits 0, or 2 when a check refuses the mapping as it is.
 - `uv run pytest -m db` [writes]: starts its own stack under the project name
   `semantic-lab-test` on ports 5441, 7475, 7688 and 4001, and removes it with its volumes
   when it ends. It reads `tests/stack.env` and never needs `.env`. Do not add `-n`. Only one `db`

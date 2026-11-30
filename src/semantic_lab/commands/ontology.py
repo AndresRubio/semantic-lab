@@ -26,6 +26,7 @@ from semantic_lab.rdf.taxonomy import taxonomy_graph, taxonomy_of
 from semantic_lab.seed.generate import DEFAULT_SEED, generate
 
 SHOWN = 20
+DEFAULT_ORDERS = 200
 
 
 @dataclass(frozen=True)
@@ -52,7 +53,9 @@ def main(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
         "--ontology-dir", type=Path, default=Path("ontology"), help="the folder of the files"
     )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="the generator seed")
-    parser.add_argument("--orders", type=count, default=200, help="how many orders to export")
+    parser.add_argument(
+        "--orders", type=count, default=DEFAULT_ORDERS, help="how many orders to export"
+    )
     parser.add_argument("--full", action="store_true", help="export every order")
     args = parser.parse_args(argv)
     try:
