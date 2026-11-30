@@ -203,9 +203,11 @@ in the working tree, and on 2026-11-22 with the rule as committed. Each figure s
   On 2026-11-30 `python -m tests.support.mutate_mapping` gave the same counts on the first 200
   orders alone, the sample the ontology command exports: 1,191, 5, 26 and 3 for the swaps, 134
   and 2 for the deleted lines, 136 for the repeated ones. It used 97 s of processor time. The
-  mutation test now tries those 200 orders and no other sample, and its file takes 89 s on
-  one core where it took 31 s. The offline suite, run on ten cores one time after the other
-  while the machine did other work, took 54 s with the change and 30 s without it.
+  mutation test now tries those 200 orders and no other sample, and its file took 92 s and
+  100 s on one core in two runs that day, on a machine doing other work, where it took 31 s.
+  The offline suite, run on ten cores one time after the other while the machine did other
+  work, took 54 s with the change and 30 s without it. On a GitHub runner with four workers
+  the suite took 172 s with the change and 81 s without it.
 - pyshacl runs a SPARQL rule once for each focus node of its shape, and rdflib parses the
   rule's text again each time. The figures up to the two variants are from the night of
   2026-11-19 to 2026-11-20, with a draft of the amount rule on `shape:OrderLine`, whose focus

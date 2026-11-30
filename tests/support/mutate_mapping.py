@@ -20,6 +20,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from itertools import combinations
 from pathlib import Path
+from typing import Literal, get_args
 
 from rdflib import Graph
 
@@ -39,7 +40,8 @@ from semantic_lab.seed import generate
 from tests.support.paths import MAPPING_FILE, ONTOLOGY_FILE, SHAPES_FILE, TAXONOMY_DIRECTORY
 
 # The checks that can refuse a mapping, in the order the ontology command runs them.
-CHECKS = ("the reader", "the mapping check", "the export", "the data shapes")
+CheckName = Literal["the reader", "the mapping check", "the export", "the data shapes"]
+CHECKS: tuple[CheckName, ...] = get_args(CheckName)
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,7 @@ def load() -> World:
     )
 
 
-def refused_by(mapping: Mapping, world: World) -> str | None:
+def refused_by(mapping: Mapping, world: World) -> CheckName | None:
     """The first check that refuses the mapping, in the command's order, or None."""
     if problems(mapping, world.ontology, world.taxonomy):
         return "the mapping check"
@@ -122,7 +124,7 @@ def with_line_twice(lines: list[str], n: int) -> list[str]:
     return [*lines[: n + 1], *lines[n:]]
 
 
-def text_refused_by(lines: list[str], file: Path, world: World) -> str | None:
+def text_refused_by(lines: list[str], file: Path, world: World) -> CheckName | None:
     """The first check that refuses the mapping these lines spell, written to `file`, or None."""
     file.write_text("\n".join(lines) + "\n", encoding="utf-8")
     try:
@@ -132,7 +134,7 @@ def text_refused_by(lines: list[str], file: Path, world: World) -> str | None:
     return refused_by(mapping, world)
 
 
-def tally(found: Iterable[str | None]) -> str:
+def tally(found: Iterable[CheckName | None]) -> str:
     """One line of counts: each check that refused something, then the unnoticed."""
     counts = Counter(found)
     parts = [f"{counts[check]} by {check}" for check in CHECKS if counts[check]]

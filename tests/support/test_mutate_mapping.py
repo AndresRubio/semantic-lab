@@ -10,7 +10,7 @@ from semantic_lab.domain.records import Dataset
 from semantic_lab.domain.sample import first_orders
 from semantic_lab.domain.taxonomy import Taxonomy
 from tests.support import mutate_mapping
-from tests.support.mutate_mapping import World
+from tests.support.mutate_mapping import CheckName, World
 from tests.support.paths import MAPPING_FILE
 
 LINES = MAPPING_FILE.read_text(encoding="utf-8").splitlines()
@@ -73,7 +73,13 @@ def test_the_text_of_the_mapping_as_it_is_goes_unnoticed(tmp_path: Path, world: 
 
 
 def test_the_tally_names_each_check_in_the_commands_order_and_the_unnoticed_last() -> None:
-    found = [None, "the data shapes", "the reader", "the data shapes", "the export"]
+    found: list[CheckName | None] = [
+        None,
+        "the data shapes",
+        "the reader",
+        "the data shapes",
+        "the export",
+    ]
     assert mutate_mapping.tally(found) == (
         "1 by the reader, 1 by the export, 2 by the data shapes, 1 unnoticed"
     )
