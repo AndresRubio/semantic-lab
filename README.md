@@ -28,8 +28,63 @@ Postgres table and column each ontology term comes from. `python -m
 semantic_lab.commands.ontology` checks the three against each other and against the generator's
 rows exported as RDF, with no database.
 
+The scorer of the evaluation is built ahead of its unit, and a first measurement uses it: see
+"A first result" below.
+
 Four units remain, from "Order of work" in the design: the knowledge graph (4), the semantic
 layer (5), the agent (6) and the evaluation (7).
+
+## Run it
+
+You need Docker and [`uv`](https://docs.astral.sh/uv/). Run each line from the repository root.
+
+```bash
+cp .env.example .env
+docker compose up -d
+uv run --env-file .env python -m semantic_lab.commands.smoke --no-model
+uv run --env-file .env python -m semantic_lab.commands.seed
+uv run --env-file .env python -m semantic_lab.commands.questions
+uv run python -m semantic_lab.commands.ontology
+```
+
+The smoke command prints one `ok` line for Postgres, Neo4j and Cube. Give the containers half
+a minute after `up` and run it again if one of them is not ready. The seed command prints the
+row count of each of the 17 tables. The questions command prints `ok` for each of the twelve
+stored answers. The ontology command prints four `ok` lines and needs no Docker at all.
+
+`docker compose down` stops the stack and keeps its data. [`AGENTS.md`](AGENTS.md) lists every
+command with what it writes.
+
+## A first result: SQL from a local model
+
+Before any layer helps it, how well does a small local model answer the questions in plain SQL?
+[`tests/support/sql_baseline.py`](tests/support/sql_baseline.py) gives a model the schema, the
+70 concepts and one question, and takes one query back. The model answers once and never sees
+an error. On 2026-12-09, on a 16 GB MacBook with Ollama, a question counted when the answer was
+right with each of three seeds:
+
+| Model | Questions right, of 8 | Median seconds for one answer |
+|---|---|---|
+| `qwen2.5-coder:3b` | 1 | 3.3 |
+| `qwen2.5-coder:7b` | 1 | 5.1 |
+| `gemma4` | 3 | 42.8 |
+
+The two small models mostly named columns that do not exist. `gemma4` wrote queries that ran
+and were wrong about rules the schema does not state. Asked how many lots of 2025 were organic,
+`qwen2.5-coder:7b` said 11 where the answer is 96, because it dropped every certification with
+no end date. Asked for the margin by process, `gemma4` had washed right to the cent and honey
+at 544,752 euros where the answer is 2,074,016, because it left out the grades under honey.
+
+The semantic layer and the graph of the next units are where those rules get written down
+once, and the same questions will be asked again. Eight questions with one attempt each
+describe this question set and nothing wider. Every query each model wrote is in
+[`questions/baseline/`](questions/baseline/), and the full figures are in the
+[measured facts](docs/superpowers/specs/measured-facts.md). To run it yourself, with the stack
+seeded, Ollama up and a model pulled:
+
+```bash
+uv run --env-file .env python -m tests.support.sql_baseline --reply fenced --out runs.jsonl qwen2.5-coder:7b
+```
 
 ## Licence
 

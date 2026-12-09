@@ -132,7 +132,8 @@ with the kind of answer it needs and stored with a reference query written by ha
 result that query gives on the seed.
 
 Each question also declares the shape of its answer: the columns wanted, in order, and which
-of them identify a row. The question's text names those columns. Answers use business keys
+of them identify a row. It may give a column a tolerance, which is how far a number in that
+column may be from the stored one. The question's text names those columns. Answers use business keys
 and names (a lot code, a customer name, a country), never IRIs or database ids.
 
 The questions are written to be answerable, and nothing is arranged so that a profile fails.
@@ -286,6 +287,12 @@ the expected rows and no others, matched on the identifying columns, with number
 a stated tolerance, text compared without regard to case or surrounding spaces, and row order
 ignored unless the question asks for one. An extra column makes the answer wrong.
 
+The tolerance is the question's own: half a cent for a column of euros, half a gram for one of
+kilograms, and none for a count, which has to be equal. A value of another type than the stored
+one is wrong, so the text "96" is not the number 96. The scorer pairs whole rows. The key of a
+stored answer identifies its rows, so pairing on the key columns alone would give the same
+verdict. It is `evals/scorer.py`, built on 2026-12-09 ahead of unit 7 for the baseline below.
+
 Every run uses temperature 0 and a fixed seed, and each question runs three times per profile
 and model, since a local model can still vary. The report gives counts, such as 7 of 10 path
 questions, by profile, model and question kind. It sets no pass mark: with about 30 questions
@@ -295,6 +302,37 @@ of profiles, models or questions.
 
 The questions are split in two files from the first day: a development set used while tuning
 prompts and tool descriptions, and a held-out set that is run only to report.
+
+## A baseline before the agent
+
+Built on 2026-12-09, ahead of units 4 to 7, so that the later units have a number to be held
+against. `python -m tests.support.sql_baseline` gives a local model the schema, the rows of the
+concept table and one development question, and takes one SQL query back. The query runs in a
+read-only transaction and the scorer compares its rows with the stored answer. Nothing goes back
+to the model. It is the `sql` profile with its loop taken away: the model cannot look at the
+data first and cannot correct a query that failed, so a model that fails here may still succeed
+under the `sql` profile of unit 6. The held-out questions are never asked.
+
+The tool lives in `tests/support/` with the other tools that produce measured figures. It holds
+its own request to Ollama and its own guarded query, because the model interface and the
+`sql_query` tool belong to unit 6 and are designed there. When unit 6 is built, the baseline
+either goes through them or is retired in favour of the `sql` profile.
+
+The first runs are in `questions/baseline/` and their figures in the measured facts. Three of
+the findings bear on later units:
+
+1. At temperature 0 a different seed is no second sample. Both qwen models wrote the same query
+   for the seeds 7, 8 and 9 on every question. The three repetitions planned under "Evaluation",
+   with one fixed seed, would be the same request sent three times, so unit 7 decides what they
+   vary or runs each question once.
+2. The reply form changes the score. Taking the query through Ollama's structured output cost
+   two of the three models a question each, against a fenced block in free text. Unit 6 chooses
+   between tool calls and text with this in hand, beside the tool-call failure in the measured
+   facts.
+3. Most of the wrong answers that ran were wrong about a rule no schema states: a certification
+   with no end date still covers a harvest, honey includes its grades, and an order line counts
+   once however many of its flavour notes match. Units 4 and 5 write those rules down once, and
+   the same questions asked again are the comparison.
 
 ## Tests
 
@@ -421,5 +459,5 @@ services before anything is built on them:
 ## Left to the builder
 
 The exact Postgres columns, the Cypher constraints, whether order lines are nodes or
-relationships (inside the 100,000-node limit), the prompt text, the trace field names, the
-tolerance for numeric comparison, and how the `db` tests start their containers.
+relationships (inside the 100,000-node limit), the prompt text, the trace field names, and how
+the `db` tests start their containers.
