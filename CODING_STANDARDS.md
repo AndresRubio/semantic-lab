@@ -15,7 +15,7 @@ The import directions that hold today, enforced by `tests/guards/test_layers.py`
 | `domain/` | nothing, and only the standard library from outside | It is the vocabulary every other layer shares, and a dependency in it would pull that dependency into all of them. |
 | `rdf/` | `domain/` | It reads Turtle and the mapping into the domain's types, exports a `Dataset` as RDF and validates a graph with SHACL. It has no reason to know the generator or a store. |
 | `seed/` | `domain/` | The generator modules build the domain's records and are pure, so they read no file, no store and no taxonomy loader, and receive a `Taxonomy` as an argument. `load.py` is the one module that does I/O: it reads `schema.sql` and writes Postgres with `psycopg`. `requirements.py` checks a taxonomy against the tables the generator keys by concept (weights, ports, categories) before `generate` draws anything, so a taxonomy that does not fit fails with one `GenerationError` where it would otherwise raise a `KeyError` deep in a draw. |
-| `evals/` | `domain/` | It reads the question files and runs a reference query on a connection it is given. Today it imports nothing from `domain/`, and the rule keeps it from learning how the seed or a loader produced the rows. |
+| `evals/` | `domain/` | It reads the question files, runs a reference query on a connection it is given and says whether an answer is the stored one. Today it imports nothing from `domain/`, and the rule keeps it from learning how the seed or a loader produced the rows. |
 | `semantic/` | nothing of ours | The Cube client is a boundary to one service and holds no domain knowledge. |
 | `commands/` | any layer | A command is an entry point that wires layers together. |
 

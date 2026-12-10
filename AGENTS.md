@@ -4,7 +4,9 @@ semantic-lab is a learning repository: one invented domain (Cumbre Coffee, an im
 roaster) modelled four ways, as a taxonomy, an ontology, a knowledge graph in Neo4j and a
 semantic layer in Cube Core, with an agent on a local Ollama model that answers questions
 over them. Units 1 (the skeleton), 2 (the domain, the seed and the first questions) and 3 (the ontology,
-the SHACL shapes and the mapping) are built. The design is
+the SHACL shapes and the mapping) are built. The scorer of unit 7 is built ahead of its unit, with
+a tool that uses it to measure what a local model answers in plain SQL before any layer helps it.
+The design is
 `docs/superpowers/specs/2026-11-16-semantic-lab-design.md` and the facts measured against the
 running services are in `docs/superpowers/specs/measured-facts.md`. Read `CODING_STANDARDS.md`
 before you write code.
@@ -58,6 +60,18 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   each check refuses, on the 200 orders the ontology command exports. The test holds the
   verdict, and this run is where the counts in `measured-facts.md` come from. It takes about a
   minute and a half on one core. It exits 0, or 2 when a check refuses the mapping as it is.
+- `uv run --env-file tests/stack.env python -m tests.support.sql_baseline --reply fenced --out runs.jsonl MODEL...`
+  [writes]: asks each Ollama model named for one SQL query for each development question, once
+  for each of the seeds 7, 8 and 9, runs the query in a read-only transaction and scores its
+  rows against the stored answer. The model answers once and sees no error, so this is no agent.
+  It needs Ollama and a seeded Postgres. It writes one line for each run to the `--out` file,
+  which must not exist, and prints one line for each model at the end. `--reply json` takes the
+  query through Ollama's structured output where `fenced` takes it from a ```` ```sql ```` block.
+  It never asks the held-out questions. It exits 0, 1 when a model could not be loaded or the
+  one before it could not be unloaded, Postgres is down or the question files cannot be read,
+  and 2 on a bad argument, a missing setting or an `--out` file that exists.
+  The runs behind the figures in `measured-facts.md` are in `questions/baseline/`, and the three
+  models there took about 40 minutes for both reply forms.
 - `uv run pytest -m db` [writes]: starts its own stack under the project name
   `semantic-lab-test` on ports 5441, 7475, 7688 and 4001, and removes it with its volumes
   when it ends. It reads `tests/stack.env` and never needs `.env`. Do not add `-n`. Only one `db`
@@ -86,7 +100,8 @@ src/semantic_lab/
                    shacl.py validates a graph against the shapes, export.py turns the rows into RDF
                    through the mapping, turtle.py reads Turtle files
   seed/            the seeded generator, schema.sql (17 tables) and load.py (the rebuild)
-  evals/           questions.py (the question files) and reference.py (runs a reference query)
+  evals/           questions.py (the question files), reference.py (runs a reference query) and
+                   scorer.py (says whether an answer is the stored one)
   semantic/        token.py: the signed token Cube expects (the client is planned, unit 5)
   commands/        smoke.py, seed.py, questions.py, ontology.py
   graph/           planned, unit 4
@@ -96,7 +111,8 @@ cube/model/cubes/  healthcheck.yml, the one cube that lets the smoke probe see C
 compose.yaml       postgres, neo4j, cube
 ontology/taxonomy/ the four SKOS files: geo, process, flavour and category (70 concepts)
 ontology/          ontology.ttl (14 classes), shapes.ttl (SHACL) and mapping.yaml (Postgres targets)
-questions/         dev.toml (8 questions), heldout.toml (4) and expected/, one JSON answer each
+questions/         dev.toml (8 questions), heldout.toml (4), expected/, one JSON answer each, and
+                   baseline/, the dated runs of the SQL baseline
 ```
 
 `seed/` holds one module per table group (`supply.py`, `lots.py`, `products.py`,
@@ -131,7 +147,8 @@ docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env d
 ```
 
 Then read each expected file and check it is plausible, copy the new digest from the failing
-test into `PINNED`, and run the test ladder.
+test into `PINNED`, and run the test ladder. The files in `questions/baseline/` are dated
+records of what a model answered against the answers of their day, and nothing rewrites them.
 
 ## Test ladder
 

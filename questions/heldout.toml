@@ -1,4 +1,7 @@
 # The held-out questions: kept apart from the development ones so that a build is not tuned against them.
+# `tolerance` says how far a number in a column may be from the stored one and still be right:
+# half a cent for euros and half a gram for kilograms. A number in a column it leaves out, a
+# count, has to be equal.
 
 [[question]]
 id = "metric-revenue-by-country-2024-q4"
@@ -7,6 +10,7 @@ text = "What was the revenue from October to December 2024 for each origin count
 columns = ["country", "revenue"]
 key = ["country"]
 ordered = false
+tolerance = { revenue = 0.005 }
 sql = """
 select country.label_en as country,
        round(sum(ol.amount * rbl.share), 2) as revenue
@@ -28,6 +32,7 @@ text = "What was the average order value in 2025 for each customer segment? An o
 columns = ["segment", "average_order_value"]
 key = ["segment"]
 ordered = false
+tolerance = { average_order_value = 0.005 }
 sql = """
 select totals.segment as segment,
        round(avg(totals.value), 2) as average_order_value
@@ -49,6 +54,7 @@ text = "How many kilograms were sold in 2024 attributed to lots of the honey pro
 columns = ["kg"]
 key = ["kg"]
 ordered = false
+tolerance = { kg = 0.0005 }
 sql = """
 select round(sum(ol.kg * rbl.share), 3) as kg
 from order_line ol
@@ -67,6 +73,7 @@ text = "What was the revenue in 2025 in each quarter of products that have a flo
 columns = ["quarter", "revenue"]
 key = ["quarter"]
 ordered = false
+tolerance = { revenue = 0.005 }
 sql = """
 select (extract(year from o.ordered_on)::int || '-Q' || extract(quarter from o.ordered_on)::int) as quarter,
        round(sum(ol.amount), 2) as revenue

@@ -1,4 +1,7 @@
 # The development questions: the ones a person iterates on while building an agent.
+# `tolerance` says how far a number in a column may be from the stored one and still be right:
+# half a cent for euros and half a gram for kilograms. A number in a column it leaves out, a
+# count, has to be equal.
 
 [[question]]
 id = "metric-revenue-by-country-2025"
@@ -7,6 +10,7 @@ text = "What was the revenue in 2025 for each origin country? Give the country b
 columns = ["country", "revenue"]
 key = ["country"]
 ordered = false
+tolerance = { revenue = 0.005 }
 sql = """
 select country.label_en as country,
        round(sum(ol.amount * rbl.share), 2) as revenue
@@ -28,6 +32,7 @@ text = "What was the revenue in 2025 in each quarter? Give the quarter as 2025-Q
 columns = ["quarter", "revenue"]
 key = ["quarter"]
 ordered = false
+tolerance = { revenue = 0.005 }
 sql = """
 select (extract(year from o.ordered_on)::int || '-Q' || extract(quarter from o.ordered_on)::int) as quarter,
        round(sum(ol.amount), 2) as revenue
@@ -44,6 +49,7 @@ text = "Which five customers bought the most kilograms of coffee in 2025? Give t
 columns = ["customer", "kg"]
 key = ["customer"]
 ordered = true
+tolerance = { kg = 0.0005 }
 sql = """
 select c.name as customer,
        round(sum(ol.kg), 3) as kg
@@ -100,6 +106,7 @@ text = "How many kilograms were sold in 2025 of products that have a fruity flav
 columns = ["kg"]
 key = ["kg"]
 ordered = false
+tolerance = { kg = 0.0005 }
 sql = """
 select round(sum(ol.kg), 3) as kg
 from order_line ol
@@ -120,6 +127,7 @@ text = "What was the revenue in 2025 for each origin continent? Give the contine
 columns = ["continent", "revenue"]
 key = ["continent"]
 ordered = false
+tolerance = { revenue = 0.005 }
 sql = """
 select continent.label_en as continent,
        round(sum(ol.amount * rbl.share), 2) as revenue
@@ -143,6 +151,7 @@ text = "What was the margin in 2025 attributed to lots, grouped under the proces
 columns = ["process", "margin"]
 key = ["process"]
 ordered = false
+tolerance = { margin = 0.005 }
 sql = """
 select grouped.label_en as process,
        round(sum((ol.amount - ol.kg * rb.cost_per_kg) * rbl.share), 2) as margin

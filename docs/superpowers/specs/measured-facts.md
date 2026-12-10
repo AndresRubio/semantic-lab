@@ -222,3 +222,94 @@ in the working tree, and on 2026-11-22 with the rule as committed. Each figure s
   Each named the line of an amount raised by a cent. The rule hangs from the products. With it
   there, on 2026-11-22, the data shapes took 2.4 s on the first 200 orders and 17.8 s on the
   first 3,000, and `--full` conformed in 2 minutes 2 seconds.
+
+## The SQL baseline (before unit 6)
+
+Measured on 2026-12-09 on the owner's Mac, against the test stack with the default seed loaded,
+through Ollama with temperature 0, `num_ctx` 8192 and `num_predict` 5500. Unless an entry names
+another source, a figure here is printed by `python -m tests.support.sql_baseline` or read from
+the runs it wrote: `questions/baseline/2026-12-09-fenced.jsonl` and
+`questions/baseline/2026-12-09-json.jsonl`, 72 runs each, for three models, the eight
+development questions and the seeds 7, 8 and 9. A model gets the schema, the 70 concepts and one
+question, answers with one query and sees no error.
+
+A question counts for a model when its answer was right with every seed:
+
+| Model | `--reply fenced` | `--reply json` | Median seconds for one answer, fenced |
+|---|---|---|---|
+| `qwen2.5-coder:3b` | 1 of 8 | 1 of 8 | 3.3 |
+| `qwen2.5-coder:7b` | 1 of 8 | 0 of 8 | 5.1 |
+| `gemma4:latest` | 3 of 8 | 2 of 8 | 42.8 |
+
+The 72 fenced runs took 21 minutes of model time and the 72 JSON runs 18. The longest prompt
+was 2,160 tokens for the qwen models and 2,434 for `gemma4`, and the longest answer 2,656
+tokens, with `gemma4`'s reasoning counted in it.
+
+- The fenced runs by outcome: `qwen2.5-coder:3b` had 3 correct, 18 that Postgres refused and 3
+  with wrong rows, `qwen2.5-coder:7b` 3, 15 and 6, and `gemma4` 9, 1 and 14. Of the 33 refused
+  queries of the two qwen models, 24 named a column that does not exist, 6 were syntax errors
+  and 3 named a table that does not exist.
+- Every model answered the orders of 2024 by customer segment, a join of two tables. `gemma4`
+  also answered the revenue by quarter and the organic lots.
+- A seed is no second sample at temperature 0. Both qwen models wrote the same query for the
+  three seeds on every question, in both reply forms. `gemma4` wrote more than one query on 3
+  questions with fenced replies and on 1 with JSON replies, and no question of any model was
+  right with one seed and wrong with another.
+- The reply form changed two verdicts. With JSON replies `qwen2.5-coder:7b` left the join to
+  `customer` out of the orders by segment (`column "segment" does not exist`), and `gemma4`
+  wrote `strftime`, which Postgres does not have, in the organic lots.
+- Organic lots of 2025: `qwen2.5-coder:7b` answered 11 where the stored answer is 96. Its query
+  compares the harvest date with `BETWEEN cc.valid_from AND cc.valid_until`, and a certification
+  with no end date has a null there. A query run by hand in `psql` that day, not kept, counted 6
+  of the 7 organic certifications with no end date, and the same query with that one comparison
+  made to accept a null returned 96. `qwen2.5-coder:3b` answered 45.
+- Margin by process: `gemma4` had washed right to the cent (2,866,710.16) and honey at
+  544,752.30 where the stored answer is 2,074,016.06. It kept the lots whose process is one of
+  the three named, so the lots of the three honey grades and of anaerobic natural fell out.
+- Revenue by country: `gemma4` joined a cooperative's region and stopped there, so it returned
+  15 regions where the stored answer has 6 countries.
+- Kilograms of fruity coffees: with seed 8 `gemma4` answered 204,871.5 kg where the stored
+  answer is 168,996. Its query joins `product_flavour` to the order lines, so a line counts once
+  for each of its product's fruity notes. That is the fan-out
+  `test_the_fruity_question_counts_each_line_once` holds the reference query against.
+- Top customers by kilograms: `gemma4` kept only products of the category `category.coffee`,
+  which is no concept, and returned no rows. `qwen2.5-coder:7b` had the five customers in the
+  right order with their kilograms multiplied by 1,000.
+- Revenue by continent: with seeds 7 and 8 `gemma4` summed the weight times the price of the
+  lots harvested in 2025 and grouped them by country, which gives 6 rows that are neither the
+  revenue nor the continents.
+
+Three figures of that day came from scratch scripts that were not kept, before the tool was in
+the repository:
+
+- With `num_predict` at 2,048, `gemma4` ended 4 of 24 fenced runs with `done_reason` `length`
+  and no query, in the middle of its reasoning. With 5,500 none of the 144 runs above ended that
+  way.
+- An earlier run sent each question three times in a row with seed 7 and JSON replies. In it
+  `qwen2.5-coder:7b` answered the orders by segment correctly, where the JSON runs above have it
+  wrong with every seed. The two runs differ in the order of the questions, in a warm-up request and in
+  the cap on the answer's length, and which of the three made the difference was not isolated.
+- In that earlier run the first request to each model took 10.0, 19.0 and 45.4 seconds against
+  3.3, 5.7 and 37 for the same prompt afterwards, which is the time to load the model. The tool
+  now sends one request that is not timed before the first question.
+
+The tool reads a result through a server-side cursor, whose `DECLARE` takes nothing but a query.
+psycopg 3.3.9 sends that `DECLARE` as one prepared statement, and Postgres 17.12 refuses a
+prepared statement that holds two commands, so the `commit` of `select 1; commit` never runs and
+nothing leaves the read-only transaction. `tests/support/test_sql_baseline_db.py` has
+`select * from order_line, lot` cut at 201 rows, a `delete`, an `update`, a `create table` and a
+`commit` refused, and `select 1; commit; create table mine (n integer)` refused with no table
+made. It also has ten queries that hold a semicolon in text, in a name or in a comment, and
+each one runs.
+
+Until 2026-12-10 the tool also looked for a second statement itself, with a regular expression,
+before the query reached Postgres. It was wrong both ways: it refused the one statement
+`select E'it\'s; fine'`, and it let `select 1 as a$b$ ; commit; create table mine (n integer); -- $b$`
+through, where Postgres reads `a$b$` as a name and three statements. Postgres refused that one
+all the same, as the test above shows, so the expression was removed and Postgres alone decides.
+
+The runs in `questions/baseline/` were written on 2026-12-09, before that change and before the
+scorer learned to pair rows that a tolerance makes alike. None of the 144 runs was refused by
+the expression. Scoring their rows again on 2026-12-10 gave every one of the 74 runs that have
+rows the outcome it records (a script run by hand, not kept), and the other 70 are errors from
+Postgres.
