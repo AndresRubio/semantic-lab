@@ -289,9 +289,11 @@ ignored unless the question asks for one. An extra column makes the answer wrong
 
 The tolerance is the question's own: half a cent for a column of euros, half a gram for one of
 kilograms, and none for a count, which has to be equal. A value of another type than the stored
-one is wrong, so the text "96" is not the number 96. The scorer pairs whole rows. The key of a
-stored answer identifies its rows, so pairing on the key columns alone would give the same
-verdict. It is `evals/scorer.py`, built on 2026-12-09 ahead of unit 7 for the baseline below.
+one is wrong, so the text "96" is not the number 96. The scorer pairs whole rows. A tolerance can
+make one row of an answer like two stored rows, so it looks for a pairing that gives every
+stored row a row of its own, and the verdict does not turn on the order of the rows. Where the
+key of a stored answer is text or a count, that is the pairing on the identifying columns. It
+is `evals/scorer.py`, built on 2026-12-09 ahead of unit 7 for the baseline below.
 
 Every run uses temperature 0 and a fixed seed, and each question runs three times per profile
 and model, since a local model can still vary. The report gives counts, such as 7 of 10 path

@@ -1,3 +1,5 @@
+import itertools
+import random
 from pathlib import Path
 
 import pytest
@@ -50,6 +52,40 @@ def test_a_row_given_twice_does_not_stand_for_the_row_it_pushed_out() -> None:
     twice = [STORED[0], STORED[0], STORED[2]]
 
     assert not is_correct(question(), STORED, twice)
+
+
+def test_rows_alike_within_the_tolerance_are_paired_so_that_each_stored_row_has_one() -> None:
+    # 1.000 is within the tolerance of both rows of the answer and 1.008 of 1.004 alone, so
+    # 1.000 has to take 0.996 whichever row comes first.
+    stored: list[list[object]] = [["a", 1.000], ["a", 1.008]]
+    answer: list[list[object]] = [["a", 1.004], ["a", 0.996]]
+
+    assert is_correct(question(), stored, answer)
+    assert is_correct(question(), stored, answer[::-1])
+    assert is_correct(question(), stored[::-1], answer)
+
+
+def test_two_stored_rows_cannot_share_the_one_row_that_is_like_them() -> None:
+    stored: list[list[object]] = [["a", 1.000], ["a", 1.008]]
+
+    assert not is_correct(question(), stored, [["a", 1.004], ["a", 1.020]])
+    assert not is_correct(question(), stored, [["a", 1.020], ["a", 1.004]])
+
+
+def test_the_verdict_on_rows_in_any_order_is_that_of_the_best_pairing() -> None:
+    drawn = random.Random(20261210)
+    for _ in range(500):
+        size = drawn.randint(1, 5)
+        stored = [drawn.randint(0, 6) * 0.004 for _ in range(size)]
+        answer = [drawn.randint(0, 6) * 0.004 for _ in range(size)]
+        paired = any(
+            all(abs(one - other) <= 0.005 for one, other in zip(stored, order, strict=True))
+            for order in itertools.permutations(answer)
+        )
+
+        given = is_correct(question(), [["a", n] for n in stored], [["a", n] for n in answer])
+
+        assert given is paired, (stored, answer)
 
 
 @pytest.mark.parametrize("ordered", [False, True])

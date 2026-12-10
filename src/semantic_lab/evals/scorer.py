@@ -27,9 +27,10 @@ def is_correct(
     another type than the stored one is wrong: the text "96" is not the number 96. The order of
     the rows counts only when the question is ordered.
 
-    Whole rows are paired, and each row of the answer stands for one stored row at most. The key
-    of a stored answer identifies its rows, so pairing on the key columns alone would give the
-    same verdict.
+    Whole rows are paired, and each row of the answer stands for one stored row at most. A
+    tolerance can make one row of the answer like two stored rows, so the pairing is the best
+    one there is: the answer is correct when some pairing gives every stored row a row of its
+    own, whatever the order of the rows.
     """
     width = len(question.columns)
     if len(answer) != len(stored):
@@ -42,10 +43,30 @@ def is_correct(
 
     if question.ordered:
         return all(map(same_row, stored, answer))
-    left = list(answer)
-    for row in stored:
-        found = next((index for index, other in enumerate(left) if same_row(row, other)), None)
-        if found is None:
-            return False
-        del left[found]
-    return True
+    alike = [
+        [index for index, other in enumerate(answer) if same_row(row, other)] for row in stored
+    ]
+    return _each_has_its_own(alike)
+
+
+def _each_has_its_own(alike: Sequence[Sequence[int]]) -> bool:
+    """Whether every stored row can have a row of the answer to itself, where `alike[n]` names
+    the rows of the answer that stored row `n` may take.
+
+    A stored row takes a free row, or one whose holder can move to another. The calls go as deep
+    as the rows that have to move, which is the number of stored rows at most, and the guard on
+    the question files keeps that to 200.
+    """
+    holder: dict[int, int] = {}
+
+    def place(row: int, tried: set[int]) -> bool:
+        for other in alike[row]:
+            if other in tried:
+                continue
+            tried.add(other)
+            if other not in holder or place(holder[other], tried):
+                holder[other] = row
+                return True
+        return False
+
+    return all(place(row, set()) for row in range(len(alike)))
