@@ -9,6 +9,7 @@ import pytest
 from semantic_lab import pg
 from semantic_lab.config import Settings
 from semantic_lab.evals import questions
+from semantic_lab.evals.questions import Question
 from tests.support import sql_baseline
 from tests.support.paths import ROOT
 
@@ -76,6 +77,11 @@ def test_the_concept_table_is_one_line_for_each_concept_under_a_header(
         "update lot set variety = 'x'",
         "create table mine (n integer)",
         "commit",
+        "select 1; delete from quality_incident",
+        "select 1; commit; create table mine (n integer)",
+        # A dollar sign may stand in a name, so this is no dollar-quoted text: the statement ends
+        # at the first semicolon.
+        "select 1 as a$b$ ; commit; create table mine (n integer); -- $b$",
     ],
 )
 def test_nothing_but_a_query_runs_and_no_query_can_write(
@@ -88,7 +94,63 @@ def test_nothing_but_a_query_runs_and_no_query_can_write(
     with psycopg.connect(seeded.postgres_dsn) as other:
         counted = other.execute("select count(*) from quality_incident").fetchone()
         variety = other.execute("select count(*) from lot where variety = 'x'").fetchone()
-    assert (counted, variety) == ((2,), (0,))
+        mine = other.execute("select to_regclass('mine')").fetchone()
+    assert (counted, variety, mine) == ((2,), (0,), (None,))
+
+
+@pytest.mark.parametrize(
+    ("statement", "value"),
+    [
+        ("  select 1 ;\n", 1),
+        ("select 1;;", 1),
+        ("select 'a;b'", "a;b"),
+        ("select 'it''s; fine'", "it's; fine"),
+        (r"select E'it\'s; fine'", "it's; fine"),
+        ('select 1 as "a;b"', 1),
+        ("select $$a;b$$", "a;b"),
+        ("select $tag$a;b$tag$", "a;b"),
+        ("select 1 -- one; two\n + 1", 2),
+        ("select 1 /* one; two */ + 1", 2),
+    ],
+)
+def test_a_semicolon_that_ends_no_statement_is_part_of_the_query(
+    connection: psycopg.Connection[Any], seeded: Settings, statement: str, value: object
+) -> None:
+    assert rows_of(connection, seeded, statement) == ([[value]], "")
+
+
+def one_column() -> Question:
+    return Question(
+        id="said",
+        kind="metric",
+        text="What was said?",
+        columns=("said",),
+        key=("said",),
+        ordered=False,
+        sql="select 1",
+        tolerance=(0.0,),
+    )
+
+
+def test_a_reply_is_judged_as_the_model_wrote_it_whatever_text_it_holds(
+    connection: psycopg.Connection[Any], seeded: Settings
+) -> None:
+    verdict = sql_baseline.judge(
+        connection, one_column(), [["it's; fine"]], r"select E'it\'s; fine';", seeded.postgres_dsn
+    )
+
+    assert verdict == ("correct", "", [["it's; fine"]])
+
+
+def test_a_reply_with_a_second_statement_is_an_sql_error_with_the_reason_postgres_gives(
+    connection: psycopg.Connection[Any], seeded: Settings
+) -> None:
+    outcome, detail, rows = sql_baseline.judge(
+        connection, one_column(), [[1]], "select 1; select 2", seeded.postgres_dsn
+    )
+
+    assert (outcome, rows) == ("sql_error", None)
+    assert detail.startswith("SyntaxError: ") and "multiple commands" in detail
 
 
 def test_a_failed_query_gives_its_reason_in_one_line_and_the_next_one_still_runs(

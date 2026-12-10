@@ -1,5 +1,6 @@
 import io
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -123,31 +124,6 @@ def test_the_query_is_taken_out_of_a_reply(content: str, reply: Reply, sql: str 
     assert sql_baseline.extract(content, reply) == sql
 
 
-@pytest.mark.parametrize(
-    ("sql", "statement"),
-    [
-        ("select 1", "select 1"),
-        ("  select 1 ;\n", "select 1"),
-        ("select 1;;", "select 1"),
-        ("select 'a;b'", "select 'a;b'"),
-        ("select 'it''s; fine'", "select 'it''s; fine'"),
-        ('select 1 as "a;b"', 'select 1 as "a;b"'),
-        ("select $$a;b$$", "select $$a;b$$"),
-        ("select $tag$a;b$tag$", "select $tag$a;b$tag$"),
-        ("select 1 -- one; two\nfrom t", "select 1 -- one; two\nfrom t"),
-        ("select 1 /* one; two */ from t", "select 1 /* one; two */ from t"),
-        ("select 1; select 2", None),
-        ("select 1; commit; delete from lot", None),
-        ("select 'a' ; drop table lot -- ;", None),
-        ("select 1 /* ; */; drop table lot", None),
-    ],
-)
-def test_a_second_statement_is_refused_and_a_semicolon_in_text_is_not(
-    sql: str, statement: str | None
-) -> None:
-    assert sql_baseline.one_statement(sql) == statement
-
-
 def test_a_value_json_cannot_hold_becomes_its_text() -> None:
     assert [sql_baseline.json_safe(value) for value in (None, True, 3, 2.5, "a")] == [
         None,
@@ -177,7 +153,7 @@ class Runner:
 def judged(
     monkeypatch: pytest.MonkeyPatch, sql: str | None, answer: tuple[list[list[object]] | None, str]
 ) -> tuple[tuple[Outcome, str, list[list[object]] | None], Runner]:
-    runner = Runner({"select 1": answer})
+    runner = Runner({} if sql is None else {sql: answer})
     monkeypatch.setattr(sql_baseline, "run", runner)
     connection: Any = object()
     return sql_baseline.judge(connection, question(), STORED, sql, "dsn"), runner
@@ -192,15 +168,16 @@ def test_a_reply_with_no_query_is_judged_without_the_database(
     assert runner.statements == []
 
 
-def test_two_statements_are_refused_without_the_database(monkeypatch: pytest.MonkeyPatch) -> None:
-    runner = Runner({})
-    monkeypatch.setattr(sql_baseline, "run", runner)
-    connection: Any = object()
+def test_a_reply_goes_to_the_database_as_the_model_wrote_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Whether a reply holds a second statement is for Postgres to say: see the database tests.
+    reason = "SyntaxError: cannot insert multiple commands into a prepared statement"
 
-    verdict = sql_baseline.judge(connection, question(), STORED, "select 1; commit", "dsn")
+    verdict, runner = judged(monkeypatch, " select 1; commit;\n", (None, reason))
 
-    assert verdict == ("refused", "more than one statement", None)
-    assert runner.statements == []
+    assert verdict == ("sql_error", reason, None)
+    assert runner.statements == [" select 1; commit;\n"]
 
 
 def test_a_query_the_database_refuses_is_an_sql_error_with_its_reason(
@@ -216,7 +193,7 @@ def test_the_stored_rows_are_correct_and_others_are_wrong(monkeypatch: pytest.Mo
     wrong, _ = judged(monkeypatch, "select 1", (STORED[:1], ""))
 
     assert right == ("correct", "", STORED[::-1])
-    assert runner.statements == ["select 1"]
+    assert runner.statements == ["select 1;"]
     assert wrong == ("wrong_rows", "1 rows, 2 stored", STORED[:1])
 
 
@@ -272,6 +249,33 @@ def test_a_chat_request_ollama_refuses_raises() -> None:
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(httpx.HTTPStatusError):
             sql_baseline.chat(client, URL, "a-model", "fenced", 7, "the prompt")
+
+
+def unloaded(handler: Callable[[httpx.Request], httpx.Response]) -> str | None:
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        return sql_baseline.unload(client, URL, "a-model")
+
+
+def test_a_model_is_unloaded_by_a_request_that_keeps_it_alive_for_no_time() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append({"url": str(request.url), "body": json.loads(request.content)})
+        return httpx.Response(200, json={"done": True})
+
+    assert unloaded(handler) is None
+    assert seen == [{"url": f"{URL}/api/generate", "body": {"model": "a-model", "keep_alive": 0}}]
+
+
+def test_a_model_ollama_does_not_unload_comes_back_with_the_reason() -> None:
+    def refusing(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="busy")
+
+    def absent(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    assert (unloaded(refusing) or "").startswith("HTTPStatusError: Server error '500 ")
+    assert unloaded(absent) == "ConnectError: connection refused"
 
 
 def test_the_summary_counts_a_question_only_when_every_seed_got_it_right() -> None:
@@ -444,6 +448,23 @@ def test_each_model_is_unloaded_before_the_next_one_loads(
     assert code == 0
     assert faked == ["small", "large"]
     assert [line.split("  ")[0] for line in lines[-3:]] == ["small", "large", "huge"]
+
+
+def test_a_model_that_stays_loaded_is_named_and_the_run_does_not_end_clean(
+    directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The next model then loads beside it, and its seconds are no longer its own.
+    monkeypatch.setattr(sql_baseline, "chat", Model())
+    monkeypatch.setattr(sql_baseline, "unload", lambda client, url, model: "ConnectError: gone")
+    out_file = tmp_path / "runs.jsonl"
+
+    code, lines, err = run_main(directory, out_file, "small", "large")
+
+    assert code == 1
+    assert err == "small: not unloaded: ConnectError: gone\n"
+    runs = [json.loads(line) for line in out_file.read_text(encoding="utf-8").splitlines()]
+    assert [run["model"] for run in runs] == ["small"] * 6 + ["large"] * 6
+    assert [line.split("  ")[0] for line in lines[-2:]] == ["small", "large"]
 
 
 def test_a_request_that_fails_is_that_run_and_the_next_question_is_still_asked(

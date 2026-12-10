@@ -67,8 +67,9 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   It needs Ollama and a seeded Postgres. It writes one line for each run to the `--out` file,
   which must not exist, and prints one line for each model at the end. `--reply json` takes the
   query through Ollama's structured output where `fenced` takes it from a ```` ```sql ```` block.
-  It never asks the held-out questions. It exits 0, 1 when a model could not be loaded,
-  Postgres is down or the question files cannot be read, and 2 on a bad argument, a missing setting or an `--out` file that exists.
+  It never asks the held-out questions. It exits 0, 1 when a model could not be loaded or the
+  one before it could not be unloaded, Postgres is down or the question files cannot be read,
+  and 2 on a bad argument, a missing setting or an `--out` file that exists.
   The runs behind the figures in `measured-facts.md` are in `questions/baseline/`, and the three
   models there took about 40 minutes for both reply forms.
 - `uv run pytest -m db` [writes]: starts its own stack under the project name

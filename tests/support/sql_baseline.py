@@ -37,7 +37,7 @@ from semantic_lab.evals import questions, scorer
 from semantic_lab.evals.questions import Question, QuestionError
 
 Reply = Literal["fenced", "json"]
-Outcome = Literal["correct", "wrong_rows", "sql_error", "refused", "no_query", "model_error"]
+Outcome = Literal["correct", "wrong_rows", "sql_error", "no_query", "model_error"]
 
 SEEDS = (7, 8, 9)
 # No stored answer has more rows than this (tests/guards/test_questions.py), so a longer result
@@ -62,9 +62,6 @@ SYSTEM: dict[Reply, str] = {
 }
 JSON_FORMAT = {"type": "object", "properties": {"sql": {"type": "string"}}, "required": ["sql"]}
 FENCE = re.compile(r"```(?:sql|postgresql)?[ \t]*\n(.*?)```", re.DOTALL | re.IGNORECASE)
-# What may hold a semicolon without ending a statement: a quoted string, a dollar-quoted string,
-# a quoted name, a line comment and a block comment.
-INERT = re.compile(r"'(?:[^']|'')*'|\$(\w*)\$.*?\$\1\$|\"[^\"]*\"|--[^\n]*|/\*.*?\*/", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -130,16 +127,6 @@ def extract(content: str, reply: Reply) -> str | None:
     return bare if bare.lower().startswith(("select", "with")) else None
 
 
-def one_statement(sql: str) -> str | None:
-    """The statement without its closing semicolon, or None when the text holds a second one.
-
-    psycopg sends a query that has no parameters as it is, and the server would run both halves
-    of `select 1; commit`, so a second statement could leave the read-only transaction.
-    """
-    statement = sql.strip().rstrip(";").strip()
-    return None if ";" in INERT.sub("", statement) else statement
-
-
 def json_safe(value: object) -> object:
     """A value `json.dumps` can write. A type the stored answers never hold, an interval or an
     array, becomes its text, which no stored value equals: the answer is scored wrong and the
@@ -155,7 +142,11 @@ def run(
     """The first MAX_ROWS + 1 rows of the statement, or None and why it failed.
 
     A server-side cursor reads them, so a result of millions of rows is never copied here, and
-    the cursor's DECLARE takes nothing but a query. The connection is rolled back either way.
+    the cursor's DECLARE takes nothing but a query. psycopg sends that DECLARE as one prepared
+    statement, and Postgres refuses a prepared statement that holds two commands, so the
+    `commit` of `select 1; commit` never runs and nothing leaves the read-only transaction. No
+    code here looks for a second statement: the database tests hold Postgres to that refusal.
+    The connection is rolled back either way.
     """
     try:
         with connection.cursor() as setting:
@@ -180,10 +171,7 @@ def judge(
     """What became of a model's query: the outcome, one line of detail and the rows it gave."""
     if sql is None:
         return "no_query", "", None
-    statement = one_statement(sql)
-    if statement is None:
-        return "refused", "more than one statement", None
-    rows, detail = run(connection, statement, dsn)
+    rows, detail = run(connection, sql, dsn)
     if rows is None:
         return "sql_error", detail, None
     if len(rows) > MAX_ROWS:
@@ -214,12 +202,15 @@ def chat(
     return result
 
 
-def unload(client: httpx.Client, url: str, model: str) -> None:
-    """Ask Ollama to drop a model from memory, so the next one does not load beside it."""
+def unload(client: httpx.Client, url: str, model: str) -> str | None:
+    """Ask Ollama to drop a model from memory, so the next one does not load beside it.
+    Returns why it could not, or None when Ollama took the request."""
     try:
-        client.post(f"{url}/api/generate", json={"model": model, "keep_alive": 0})
-    except httpx.HTTPError:
-        pass
+        answer = client.post(f"{url}/api/generate", json={"model": model, "keep_alive": 0})
+        answer.raise_for_status()
+    except httpx.HTTPError as error:
+        return redaction.detail(error)
+    return None
 
 
 def ask(
@@ -310,22 +301,27 @@ def ask_models(
     err: TextIO,
 ) -> tuple[list[Run], bool]:
     """Ask every model every question with every seed, writing each run to `file` and a line
-    about it to `out` as it ends. Returns the runs and whether every model could be asked."""
+    about it to `out` as it ends. Returns the runs and whether the run was clean: every model
+    could be asked, and each one left memory before the next one loaded."""
     schema, concepts = schema_text(), concept_rows(connection)
     prompts = {question.id: prompt(question, schema, concepts) for question in every}
     runs: list[Run] = []
-    complete = True
+    clean = True
     previous: str | None = None
     for model in models:
         if previous is not None:
-            unload(client, settings.ollama_url, previous)
+            kept = unload(client, settings.ollama_url, previous)
+            if kept is not None:
+                # The next model loads beside it, so its seconds are no longer its own.
+                err.write(f"{previous}: not unloaded: {kept}\n")
+                clean = False
         previous = model
         try:
             # Loads the model with the options of the real calls, outside any timing.
             chat(client, settings.ollama_url, model, reply, SEEDS[0], WARM_UP)
         except (httpx.HTTPError, ValueError) as error:
             err.write(f"{model}: not asked: {redaction.detail(error)}\n")
-            complete = False
+            clean = False
             continue
         for seed in SEEDS:
             for question in every:
@@ -346,7 +342,7 @@ def ask_models(
                 line = f"{model}  seed {seed}  {question.id}  {done.outcome}  {done.seconds}s"
                 out.write(f"{line}  {done.detail}".rstrip() + "\n")
                 out.flush()
-    return runs, complete
+    return runs, clean
 
 
 def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) -> int:
@@ -392,7 +388,7 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
             connection.read_only = True
             # "x" refuses a file that exists, so a second run never adds its lines to a first.
             with args.out.open("x", encoding="utf-8") as file:
-                runs, complete = ask_models(
+                runs, clean = ask_models(
                     client, connection, settings, args.models, args.reply, every, stored,
                     file, out, err,
                 )
@@ -405,7 +401,7 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
         return 1
     for line in summary(runs):
         out.write(line + "\n")
-    return 0 if complete else 1
+    return 0 if clean else 1
 
 
 if __name__ == "__main__":

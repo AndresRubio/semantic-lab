@@ -293,8 +293,23 @@ the repository:
   3.3, 5.7 and 37 for the same prompt afterwards, which is the time to load the model. The tool
   now sends one request that is not timed before the first question.
 
-psycopg sends a query that has no parameters as it is, and the server runs every statement in it,
-so `select 1; commit` would leave the read-only transaction. The tool refuses a reply with a
-second statement, and it reads a result through a server-side cursor, whose `DECLARE` takes
-nothing but a query: `tests/support/test_sql_baseline_db.py` has `select * from order_line, lot`
-cut at 201 rows and a `delete`, an `update`, a `create table` and a `commit` refused.
+The tool reads a result through a server-side cursor, whose `DECLARE` takes nothing but a query.
+psycopg 3.3.9 sends that `DECLARE` as one prepared statement, and Postgres 17.12 refuses a
+prepared statement that holds two commands, so the `commit` of `select 1; commit` never runs and
+nothing leaves the read-only transaction. `tests/support/test_sql_baseline_db.py` has
+`select * from order_line, lot` cut at 201 rows, a `delete`, an `update`, a `create table` and a
+`commit` refused, and `select 1; commit; create table mine (n integer)` refused with no table
+made. It also has ten queries that hold a semicolon in text, in a name or in a comment, and
+each one runs.
+
+Until 2026-12-10 the tool also looked for a second statement itself, with a regular expression,
+before the query reached Postgres. It was wrong both ways: it refused the one statement
+`select E'it\'s; fine'`, and it let `select 1 as a$b$ ; commit; create table mine (n integer); -- $b$`
+through, where Postgres reads `a$b$` as a name and three statements. Postgres refused that one
+all the same, as the test above shows, so the expression was removed and Postgres alone decides.
+
+The runs in `questions/baseline/` were written on 2026-12-09, before that change and before the
+scorer learned to pair rows that a tolerance makes alike. None of the 144 runs was refused by
+the expression. Scoring their rows again on 2026-12-10 gave every one of the 74 runs that have
+rows the outcome it records (a script run by hand, not kept), and the other 70 are errors from
+Postgres.
