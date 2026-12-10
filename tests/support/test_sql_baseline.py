@@ -450,6 +450,19 @@ def test_each_model_is_unloaded_before_the_next_one_loads(
     assert [line.split("  ")[0] for line in lines[-3:]] == ["small", "large", "huge"]
 
 
+def test_a_model_that_never_loaded_is_not_named_again_when_it_cannot_be_unloaded(
+    directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Ollama answers 404 to the unloading of a model it does not have.
+    monkeypatch.setattr(sql_baseline, "chat", Model(failing={("absent", "warm-up")}))
+    monkeypatch.setattr(sql_baseline, "unload", lambda client, url, model: "HTTPStatusError: 404")
+
+    code, _, err = run_main(directory, tmp_path / "runs.jsonl", "absent", "small")
+
+    assert code == 1
+    assert err == "absent: not asked: ConnectError: connection refused\n"
+
+
 def test_a_model_that_stays_loaded_is_named_and_the_run_does_not_end_clean(
     directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

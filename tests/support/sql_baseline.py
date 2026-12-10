@@ -308,14 +308,18 @@ def ask_models(
     runs: list[Run] = []
     clean = True
     previous: str | None = None
+    loaded = False
     for model in models:
         if previous is not None:
             kept = unload(client, settings.ollama_url, previous)
-            if kept is not None:
+            # A model that never loaded is asked to leave all the same, in case its loading
+            # only timed out. Ollama answers 404 for one it does not have, and the model was
+            # named when it could not be asked, so only a model that did load is named here.
+            if kept is not None and loaded:
                 # The next model loads beside it, so its seconds are no longer its own.
                 err.write(f"{previous}: not unloaded: {kept}\n")
                 clean = False
-        previous = model
+        previous, loaded = model, False
         try:
             # Loads the model with the options of the real calls, outside any timing.
             chat(client, settings.ollama_url, model, reply, SEEDS[0], WARM_UP)
@@ -323,6 +327,7 @@ def ask_models(
             err.write(f"{model}: not asked: {redaction.detail(error)}\n")
             clean = False
             continue
+        loaded = True
         for seed in SEEDS:
             for question in every:
                 done = ask(
