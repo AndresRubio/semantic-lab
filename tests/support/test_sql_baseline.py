@@ -1,12 +1,15 @@
 import io
 import json
 from collections.abc import Callable
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from semantic_lab.evals import questions
 from semantic_lab.evals.questions import Question
 from tests.support import envfile, sql_baseline
 from tests.support.paths import ROOT
@@ -124,6 +127,37 @@ def test_the_query_is_taken_out_of_a_reply(content: str, reply: Reply, sql: str 
     assert sql_baseline.extract(content, reply) == sql
 
 
+@pytest.mark.parametrize("reply", ["fenced", "json"])
+def test_a_query_that_is_no_text_postgres_can_be_sent_is_no_query(reply: Reply) -> None:
+    # A lone surrogate is in no UTF-8 text, so the query can neither go to Postgres nor into the
+    # file of runs. JSON can spell one, and Ollama's answer is JSON.
+    content = {"fenced": "```sql\nselect '\ud800'\n```", "json": '{"sql": "select \'\\ud800\'"}'}
+
+    assert sql_baseline.extract(content[reply], reply) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (Decimal("Infinity"), "Infinity"),
+        (Decimal("-Infinity"), "-Infinity"),
+        (Decimal("NaN"), "NaN"),
+        (Decimal("1E+400"), "1E+400"),
+        (Decimal("-1E+400"), "-1E+400"),
+        (float("inf"), "inf"),
+        (float("nan"), "nan"),
+    ],
+)
+def test_a_number_no_float_can_hold_becomes_its_text(value: object, text: str) -> None:
+    assert sql_baseline.json_safe(value) == text
+
+
+def test_a_number_a_float_can_hold_and_a_date_stay_for_the_rows_to_be_made_of() -> None:
+    kept = [Decimal("12.50"), Decimal("1E+300"), 1.5e300, date(2025, 3, 1)]
+
+    assert [sql_baseline.json_safe(value) for value in kept] == kept
+
+
 def test_a_value_json_cannot_hold_becomes_its_text() -> None:
     assert [sql_baseline.json_safe(value) for value in (None, True, 3, 2.5, "a")] == [
         None,
@@ -203,6 +237,39 @@ def test_a_result_longer_than_any_stored_answer_is_wrong(monkeypatch: pytest.Mon
     verdict, _ = judged(monkeypatch, "select 1", (rows, ""))
 
     assert verdict == ("wrong_rows", "more than 200 rows, 2 stored", rows)
+
+
+def test_a_result_larger_than_any_stored_answer_is_wrong_and_its_rows_are_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1,000,001 characters in two rows: one more than the limit.
+    rows: list[list[object]] = [["x" * 600_000, 1], ["y" * 399_999, 2]]
+
+    verdict, _ = judged(monkeypatch, "select 1", (rows, ""))
+
+    assert verdict == ("wrong_rows", "more than 1000000 characters, 2 stored", None)
+
+
+def test_a_result_of_exactly_the_largest_size_is_still_scored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows: list[list[object]] = [["x" * 600_000, 1], ["y" * 399_998, 2]]
+
+    verdict, _ = judged(monkeypatch, "select 1", (rows, ""))
+
+    assert verdict == ("wrong_rows", "2 rows, 2 stored", rows)
+
+
+def test_no_stored_answer_of_the_repository_comes_near_the_largest_size() -> None:
+    directory = ROOT / "questions"
+    every = questions.load(directory / "dev.toml") + questions.load(directory / "heldout.toml")
+    sizes = [
+        sum(len(str(value)) for row in questions.read_expected(directory / "expected", asked.id)
+            for value in row)
+        for asked in every
+    ]
+
+    assert len(sizes) >= 12 and max(sizes) * 100 < sql_baseline.MAX_CHARS
 
 
 def recorded(handler_seen: list[dict[str, Any]], reply: Reply) -> dict[str, Any]:
@@ -300,6 +367,7 @@ def test_the_summary_of_no_runs_is_empty() -> None:
 
 class FakeConnection:
     read_only = False
+    closed = False
 
     def __enter__(self) -> "FakeConnection":
         return self
@@ -478,6 +546,32 @@ def test_a_model_that_stays_loaded_is_named_and_the_run_does_not_end_clean(
     runs = [json.loads(line) for line in out_file.read_text(encoding="utf-8").splitlines()]
     assert [run["model"] for run in runs] == ["small"] * 6 + ["large"] * 6
     assert [line.split("  ")[0] for line in lines[-2:]] == ["small", "large"]
+
+
+def test_a_lost_connection_ends_the_run_after_the_line_of_the_query_that_lost_it(
+    directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reason = "AdminShutdown: terminating connection due to administrator command"
+
+    def losing(
+        connection: FakeConnection, statement: str, dsn: str
+    ) -> tuple[list[list[object]] | None, str]:
+        connection.closed = True
+        return None, reason
+
+    monkeypatch.setattr(sql_baseline, "chat", Model())
+    monkeypatch.setattr(sql_baseline, "run", losing)
+    out_file = tmp_path / "runs.jsonl"
+
+    code, lines, err = run_main(directory, out_file, "small", "large")
+
+    assert code == 1
+    assert err == "postgres: the connection was lost at small, seed 7, first\n"
+    runs = [json.loads(line) for line in out_file.read_text(encoding="utf-8").splitlines()]
+    assert [(run["model"], run["question"], run["outcome"], run["detail"]) for run in runs] == [
+        ("small", "first", "sql_error", reason)
+    ]
+    assert lines[-1].startswith("small  0 of 1 right with every seed  ")
 
 
 def test_a_request_that_fails_is_that_run_and_the_next_question_is_still_asked(

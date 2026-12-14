@@ -86,6 +86,10 @@ seeded, Ollama up and a model pulled:
 uv run --env-file .env python -m tests.support.sql_baseline --reply fenced --out runs.jsonl qwen2.5-coder:7b
 ```
 
+The model's query runs with the database role of your `.env`. A read-only transaction keeps it
+from writing, but it can read whatever that role can, and its rows go into `runs.jsonl`. Run it
+against this lab's own database only.
+
 ## Licence
 
 MIT. See [`LICENSE`](LICENSE).

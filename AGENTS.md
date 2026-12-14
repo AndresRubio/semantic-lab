@@ -64,11 +64,15 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   [writes]: asks each Ollama model named for one SQL query for each development question, once
   for each of the seeds 7, 8 and 9, runs the query in a read-only transaction and scores its
   rows against the stored answer. The model answers once and sees no error, so this is no agent.
-  It needs Ollama and a seeded Postgres. It writes one line for each run to the `--out` file,
+  It needs Ollama and a seeded Postgres. The query runs with the role of the settings, a
+  superuser on the test stack, and the read-only transaction keeps it from writing but not from
+  reading whatever the server can, so run it against a throwaway stack only and read a file
+  of runs before committing it. It writes one line for each run to the `--out` file,
   which must not exist, and prints one line for each model at the end. `--reply json` takes the
   query through Ollama's structured output where `fenced` takes it from a ```` ```sql ```` block.
   It never asks the held-out questions. It exits 0, 1 when a model could not be loaded or the
-  one before it could not be unloaded, Postgres is down or the question files cannot be read,
+  one before it could not be unloaded, Postgres is down, a query ended the connection or the
+  question files cannot be read,
   and 2 on a bad argument, a missing setting or an `--out` file that exists.
   The runs behind the figures in `measured-facts.md` are in `questions/baseline/`, and the three
   models there took about 40 minutes for both reply forms.

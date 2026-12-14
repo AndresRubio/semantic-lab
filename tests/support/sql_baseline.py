@@ -9,6 +9,11 @@ Nothing is sent back to it: no error and no second try, so this is no agent. Its
 read-only transaction against the seeded Postgres the settings name. The held-out questions are
 never asked.
 
+That transaction keeps the query from writing and is no sandbox: the role of the settings is a
+superuser on the test stack, so the query can read whatever the server can, and its rows go
+into the file of runs. Point the tool at a throwaway stack, and read a file of runs before
+committing it.
+
 Each question is asked once for each seed in SEEDS, and the questions of one seed are asked in
 turn, so the same prompt is never sent twice in a row. `--reply` picks how the model hands its
 query back: `fenced` is a ```sql block in free text and `json` is Ollama's structured output.
@@ -17,6 +22,7 @@ Each run is one line of the output file, and one line for each model is printed 
 
 import argparse
 import json
+import math
 import os
 import re
 import statistics
@@ -25,6 +31,8 @@ import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
+from datetime import date
+from decimal import Decimal
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal, TextIO
@@ -43,6 +51,11 @@ SEEDS = (7, 8, 9)
 # No stored answer has more rows than this (tests/guards/test_questions.py), so a longer result
 # is wrong, and reading one row more is enough to know it.
 MAX_ROWS = 200
+# The largest stored answer has under a hundredth of this many characters in its values
+# (tests/support/test_sql_baseline.py), so a larger result is wrong. Rows are read one at a time
+# and the reading stops at the row that takes the result past it. One row can still be as large
+# as Postgres lets a row be.
+MAX_CHARS = 1_000_000
 STATEMENT_TIMEOUT = "30s"
 HTTP_TIMEOUT_SECONDS = 900
 # The longest prompt is about 2,400 tokens, so 5,500 of output still fit the 8,192 of context.
@@ -82,6 +95,7 @@ class Run:
     done_reason: str | None
     thinking_chars: int
     sql: str | None
+    # None when no query ran to its end, and when the result was larger than MAX_CHARS.
     rows: list[list[object]] | None
 
 
@@ -113,7 +127,22 @@ def prompt(question: Question, schema: str, concepts: str) -> str:
 
 
 def extract(content: str, reply: Reply) -> str | None:
-    """The query in a model's reply, or None when the reply holds none."""
+    """The query in a model's reply, or None when the reply holds none that can be sent.
+
+    JSON can spell half of a surrogate pair, and Ollama's answer is JSON. A text that holds one
+    is no UTF-8, so it can neither go to Postgres nor into the file of runs.
+    """
+    found = _query(content, reply)
+    if found is None:
+        return None
+    try:
+        found.encode()
+    except UnicodeEncodeError:
+        return None
+    return found
+
+
+def _query(content: str, reply: Reply) -> str | None:
     if reply == "json":
         try:
             sql = json.loads(content)["sql"]
@@ -128,37 +157,69 @@ def extract(content: str, reply: Reply) -> str | None:
 
 
 def json_safe(value: object) -> object:
-    """A value `json.dumps` can write. A type the stored answers never hold, an interval or an
-    array, becomes its text, which no stored value equals: the answer is scored wrong and the
-    run goes on."""
-    if value is None or isinstance(value, bool | int | float | str):
+    """A value `questions.to_json_rows` can turn into one `json.dumps` can write.
+
+    A number, a text, a date and a null stay as they are. A number no float can hold becomes
+    its text: an infinity, a NaN and a numeric beyond the largest float, which as a whole
+    number may have more digits than Python agrees to print. So does a type the stored answers
+    never hold, an interval or an array. No stored value equals such a text, so the answer is
+    scored wrong and the run goes on.
+    """
+    if isinstance(value, Decimal):
+        return value if value.is_finite() and abs(value) <= sys.float_info.max else str(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if value is None or isinstance(value, bool | int | str | date):
         return value
     return str(value)
+
+
+def size(row: Sequence[object]) -> int:
+    """How many characters the values of a row have as text."""
+    return sum(len(str(value)) for value in row)
+
+
+def read_only_connection(dsn: str) -> psycopg.Connection[Any]:
+    """A connection on which every transaction is read-only, so Postgres refuses a write that
+    the grammar of a cursor's DECLARE lets through, such as `select lo_create(0)`."""
+    connection = pg.connect(dsn)
+    connection.read_only = True
+    return connection
 
 
 def run(
     connection: psycopg.Connection[Any], statement: str, dsn: str
 ) -> tuple[list[list[object]] | None, str]:
-    """The first MAX_ROWS + 1 rows of the statement, or None and why it failed.
+    """The rows of the statement, or None and why it failed. The reading stops at the row that
+    takes the result past MAX_ROWS rows or past MAX_CHARS characters.
 
     A server-side cursor reads them, so a result of millions of rows is never copied here, and
     the cursor's DECLARE takes nothing but a query. psycopg sends that DECLARE as one prepared
     statement, and Postgres refuses a prepared statement that holds two commands, so the
     `commit` of `select 1; commit` never runs and nothing leaves the read-only transaction. No
     code here looks for a second statement: the database tests hold Postgres to that refusal.
-    The connection is rolled back either way.
+    The connection is rolled back either way, unless the query ended it: then it is left
+    closed, for the caller to see.
     """
+    rows: list[list[object]] = []
+    chars = 0
     try:
         with connection.cursor() as setting:
             setting.execute(f"set local statement_timeout = '{STATEMENT_TIMEOUT}'".encode())
         with connection.cursor(name="answer") as cursor:
             cursor.execute(statement.encode())
-            fetched = cursor.fetchmany(MAX_ROWS + 1)
-        return [[json_safe(value) for value in row] for row in questions.to_json_rows(fetched)], ""
+            while len(rows) <= MAX_ROWS and chars <= MAX_CHARS:
+                fetched = cursor.fetchmany(1)
+                if not fetched:
+                    break
+                rows += questions.to_json_rows([[json_safe(value) for value in fetched[0]]])
+                chars += size(rows[-1])
+        return rows, ""
     except psycopg.Error as error:
         return None, pg.detail(error, dsn)
     finally:
-        connection.rollback()
+        if not connection.closed:
+            connection.rollback()
 
 
 def judge(
@@ -174,6 +235,9 @@ def judge(
     rows, detail = run(connection, sql, dsn)
     if rows is None:
         return "sql_error", detail, None
+    if sum(map(size, rows)) > MAX_CHARS:
+        # Its rows are not kept: they would be one line of the file of runs.
+        return "wrong_rows", f"more than {MAX_CHARS} characters, {len(stored)} stored", None
     if len(rows) > MAX_ROWS:
         return "wrong_rows", f"more than {MAX_ROWS} rows, {len(stored)} stored", rows
     if scorer.is_correct(question, stored, rows):
@@ -347,6 +411,12 @@ def ask_models(
                 line = f"{model}  seed {seed}  {question.id}  {done.outcome}  {done.seconds}s"
                 out.write(f"{line}  {done.detail}".rstrip() + "\n")
                 out.flush()
+                if connection.closed:
+                    # The query ended the connection, or Postgres went away. Every later query
+                    # would fail on it and be counted against its model, so the run ends here.
+                    where = f"{model}, seed {seed}, {question.id}"
+                    err.write(f"postgres: the connection was lost at {where}\n")
+                    return runs, False
     return runs, clean
 
 
@@ -383,14 +453,12 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
         return 1
     dsn = settings.postgres_dsn
     try:
-        connection = pg.connect(dsn)
+        connection = read_only_connection(dsn)
     except pg.ConnectError as error:
         err.write(f"postgres: {error}\n")
         return 1
     try:
         with connection, httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
-            # The server refuses a write in a read-only transaction.
-            connection.read_only = True
             # "x" refuses a file that exists, so a second run never adds its lines to a first.
             with args.out.open("x", encoding="utf-8") as file:
                 runs, clean = ask_models(

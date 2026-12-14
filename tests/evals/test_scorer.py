@@ -136,6 +136,15 @@ def test_a_number_is_right_within_the_tolerance_of_its_column(
     assert is_correct(question(), STORED, answer) is correct
 
 
+def test_a_whole_number_too_large_for_a_float_is_wrong_and_no_error() -> None:
+    # Python cannot subtract such a number from a float: it raises an OverflowError.
+    huge = 10**400
+
+    assert not is_correct(question(), STORED, [["Colombia", huge], *STORED[1:]])
+    assert not is_correct(question(), [["a", huge]], [["a", 2.5]])
+    assert is_correct(question(), [["a", huge]], [["a", huge]])
+
+
 def test_a_column_with_no_tolerance_has_to_be_equal() -> None:
     stored: list[list[object]] = [["cafe", 4482]]
     asked = question(tolerance=(0.0, 0.0))

@@ -6,7 +6,6 @@ from typing import Any
 import psycopg
 import pytest
 
-from semantic_lab import pg
 from semantic_lab.config import Settings
 from semantic_lab.evals import questions
 from semantic_lab.evals.questions import Question
@@ -20,9 +19,8 @@ pytestmark = pytest.mark.db
 
 @pytest.fixture
 def connection(seeded: Settings) -> Iterator[psycopg.Connection[Any]]:
-    """A connection as the baseline opens it: every transaction on it is read-only."""
-    with pg.connect(seeded.postgres_dsn) as opened:
-        opened.read_only = True
+    """A connection opened by the baseline's own function, the one `main` calls."""
+    with sql_baseline.read_only_connection(seeded.postgres_dsn) as opened:
         yield opened
 
 
@@ -163,6 +161,73 @@ def test_a_failed_query_gives_its_reason_in_one_line_and_the_next_one_still_runs
     assert detail.startswith("UndefinedColumn: ")
     assert len(detail.splitlines()) == 1
     assert after == [[600]]
+
+
+def test_a_write_the_grammar_lets_through_is_refused_by_the_read_only_transaction(
+    connection: psycopg.Connection[Any], seeded: Settings
+) -> None:
+    # DECLARE takes this query, and on a connection that is not read-only it makes a large
+    # object. The statements of the test above never get as far as the transaction.
+    rows, detail = rows_of(connection, seeded, "select lo_create(0)")
+
+    assert rows is None
+    assert detail.startswith("ReadOnlySqlTransaction: ")
+    with psycopg.connect(seeded.postgres_dsn) as other:
+        assert other.execute("select count(*) from pg_largeobject_metadata").fetchone() == (0,)
+
+
+def test_a_number_no_float_can_hold_comes_back_as_text_that_can_be_written(
+    connection: psycopg.Connection[Any], seeded: Settings
+) -> None:
+    statement = (
+        "select 'Infinity'::numeric, '-Infinity'::numeric, 'NaN'::numeric, "
+        "'NaN'::float8, '-Infinity'::float8"
+    )
+
+    rows, detail = rows_of(connection, seeded, statement)
+
+    assert (rows, detail) == ([["Infinity", "-Infinity", "NaN", "nan", "-inf"]], "")
+    assert json.loads(json.dumps(rows, allow_nan=False)) == rows
+
+
+def test_a_number_of_thousands_of_digits_is_judged_wrong_and_can_be_written(
+    connection: psycopg.Connection[Any], seeded: Settings
+) -> None:
+    # Python refuses to print a whole number of more than 4,300 digits.
+    outcome, detail, rows = sql_baseline.judge(
+        connection, one_column(), [[2.5]], "select 10::numeric ^ 5000", seeded.postgres_dsn
+    )
+
+    assert (outcome, detail) == ("wrong_rows", "1 rows, 1 stored")
+    assert rows is not None and isinstance(rows[0][0], str) and len(rows[0][0]) > 5000
+    assert json.loads(json.dumps(rows, allow_nan=False)) == rows
+
+
+def test_a_query_that_ends_its_own_connection_is_an_sql_error_and_leaves_it_closed(
+    seeded: Settings,
+) -> None:
+    with sql_baseline.read_only_connection(seeded.postgres_dsn) as own:
+        rows, detail = sql_baseline.run(
+            own, "select pg_terminate_backend(pg_backend_pid())", seeded.postgres_dsn
+        )
+
+        assert rows is None
+        assert detail and len(detail.splitlines()) == 1
+        assert own.closed
+
+
+def test_a_result_of_very_wide_rows_is_cut_once_it_is_larger_than_any_stored_answer(
+    connection: psycopg.Connection[Any], seeded: Settings
+) -> None:
+    # 300 rows of 400,000 characters, 120 million in all, were they all read. The third row
+    # takes the result past a million.
+    statement = "select repeat('x', 400000) from generate_series(1, 300)"
+
+    rows, detail = rows_of(connection, seeded, statement)
+    verdict = sql_baseline.judge(connection, one_column(), [["x"]], statement, seeded.postgres_dsn)
+
+    assert rows is not None and (len(rows), detail) == (3, "")
+    assert verdict == ("wrong_rows", "more than 1000000 characters, 1 stored", None)
 
 
 def test_a_huge_result_is_cut_after_one_row_more_than_any_stored_answer(

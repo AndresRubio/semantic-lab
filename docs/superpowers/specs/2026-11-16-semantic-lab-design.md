@@ -320,6 +320,12 @@ its own request to Ollama and its own guarded query, because the model interface
 `sql_query` tool belong to unit 6 and are designed there. When unit 6 is built, the baseline
 either goes through them or is retired in favour of the `sql` profile.
 
+The read-only transaction keeps a query from writing, and it is no sandbox. The tool connects
+with the role of the settings, which on the test stack is a superuser, so a model's query can
+read whatever the server can, and its rows go into the file of runs. The read-only role this
+design gives `sql_query` is unit 6's. Until then the tool is for a throwaway stack, and a file
+of runs is read before it is committed.
+
 The first runs are in `questions/baseline/` and their figures in the measured facts. Three of
 the findings bear on later units:
 

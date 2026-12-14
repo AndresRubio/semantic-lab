@@ -10,7 +10,11 @@ def _same(stored: object, given: object, tolerance: float) -> bool:
     if isinstance(stored, bool) or isinstance(given, bool):
         return stored is given
     if isinstance(stored, int | float) and isinstance(given, int | float):
-        return abs(stored - given) <= tolerance
+        try:
+            return abs(stored - given) <= tolerance
+        except OverflowError:
+            # A whole number too large for a float, beside a float: no tolerance joins them.
+            return False
     if isinstance(stored, str) and isinstance(given, str):
         return stored.strip().casefold() == given.strip().casefold()
     return stored == given

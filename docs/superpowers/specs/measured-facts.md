@@ -294,13 +294,35 @@ the repository:
   now sends one request that is not timed before the first question.
 
 The tool reads a result through a server-side cursor, whose `DECLARE` takes nothing but a query.
-psycopg 3.3.9 sends that `DECLARE` as one prepared statement, and Postgres 17.12 refuses a
-prepared statement that holds two commands, so the `commit` of `select 1; commit` never runs and
-nothing leaves the read-only transaction. `tests/support/test_sql_baseline_db.py` has
-`select * from order_line, lot` cut at 201 rows, a `delete`, an `update`, a `create table` and a
-`commit` refused, and `select 1; commit; create table mine (n integer)` refused with no table
-made. It also has ten queries that hold a semicolon in text, in a name or in a comment, and
-each one runs.
+That grammar is what refuses a `delete`, an `update`, a `create table` and a `commit`: each is
+a syntax error, on a read-only connection and on a plain one alike. psycopg 3.3.9 sends the
+`DECLARE` as one prepared statement, and Postgres 17.12 refuses a prepared statement that holds
+two commands, so `select 1; commit; create table mine (n integer)` is refused with no table
+made and nothing leaves the transaction. The read-only transaction is what refuses a write the
+grammar lets through: `select lo_create(0)` makes a large object on a plain connection, and on
+the tool's connection it is refused with `ReadOnlySqlTransaction`.
+`tests/support/test_sql_baseline_db.py` holds each of these, and ten queries with a semicolon
+in text, in a name or in a comment, which all run.
+
+The read-only transaction is no sandbox. The test stack connects as the role its container was
+created with, which is a superuser, and on 2026-12-10 the tool's own `run` returned the
+container's host name for `select pg_read_file('/etc/hostname')` and the start of the role's
+password hash for a query on `pg_authid`. A model's query can read whatever the server can, and
+its rows go into the file of runs. So the tool is for a throwaway stack, and a file of runs is
+read before it is committed. The read-only role the design gives `sql_query` belongs to unit 6.
+
+The reading of a result stops at 201 rows, or at the row that takes it past 1,000,000
+characters: `select * from order_line, lot` is cut at 201 rows, and
+`select repeat('x', 400000) from generate_series(1, 300)` at 3. Before the second limit, 201
+rows of a million characters each came back in 1.5 seconds with the process at 459 MB. One row
+can still be as large as Postgres lets a row be.
+
+A number no float can hold comes back as its text and is scored wrong: an infinite numeric, a
+NaN, and `10::numeric ^ 5000`, which as a whole number has more digits than the 4,300 Python
+agrees to print. Before 2026-12-14 each of these stopped the whole run with a traceback. A
+query that ends its own connection, `select pg_terminate_backend(pg_backend_pid())`, is the
+`sql_error` of its run, and the tool then names the run and exits 1, because every later query
+would fail on the closed connection and be counted against its model.
 
 Until 2026-12-10 the tool also looked for a second statement itself, with a regular expression,
 before the query reached Postgres. It was wrong both ways: it refused the one statement
