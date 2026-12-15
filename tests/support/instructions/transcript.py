@@ -17,8 +17,15 @@ class Transcript:
     # The size of the first request, where the instructions weigh on every later one.
     first_prompt_tokens: int | None
     cli: str | None
-    # Why the agent did not end its work, or None when it did.
+    # Why the service or the CLI cut the session short, or None when neither did.
     error: str | None
+    # The limit of this tool that ended the session, or None when none did.
+    lost: str | None
+
+
+def unfinished(*, error: str | None = None, lost: str | None = None, usd: float = 0) -> Transcript:
+    """The transcript of a session that left none."""
+    return Transcript("", (), 0, usd, None, None, error, lost)
 
 
 def parse(text: str) -> Transcript:
@@ -37,7 +44,8 @@ def parse(text: str) -> Transcript:
         cost_usd=float((result or {}).get("total_cost_usd", 0.0)),
         first_prompt_tokens=_prompt_tokens(messages[0]) if messages else None,
         cli=next((e["claude_code_version"] for e in events if "claude_code_version" in e), None),
-        error=_error(result),
+        error=None if _lost(result) else _error(result),
+        lost=_lost(result),
     )
 
 
@@ -55,6 +63,12 @@ def _prompt_tokens(message: dict[str, Any]) -> int | None:
     usage = message.get("usage") or {}
     names = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
     return sum(usage.get(name) or 0 for name in names) or None
+
+
+def _lost(result: dict[str, Any] | None) -> str | None:
+    """The limit a session was given and reached, such as `error_max_budget_usd`."""
+    subtype = str((result or {}).get("subtype"))
+    return subtype if subtype.startswith("error_max_") else None
 
 
 def _error(result: dict[str, Any] | None) -> str | None:

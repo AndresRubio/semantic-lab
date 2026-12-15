@@ -7,12 +7,12 @@ import pytest
 
 from tests.support.instructions import compare
 from tests.support.instructions.compare import Run, Setup
-from tests.support.instructions.tasks import Check, Task
+from tests.support.instructions.tasks import Check, Evidence, Task
 from tests.support.instructions.transcript import Transcript
 from tests.support.instructions.workspace import Variant
 
 SETUP = Setup(before="aaa", here="bbb", model="sonnet", effort="medium", cli="2.1.317")
-GOOD = Transcript("yes", (), 2, 0.5, 9000, "2.1.317", None)
+GOOD = Transcript("yes", (), 2, 0.5, 9000, "2.1.317", None, None)
 TASKS = (
     Task("one", "First?", False, (Check("says yes", lambda e: e.answer == "yes"),)),
     Task("two", "Second?", False, (Check("says yes", lambda e: e.answer == "yes"),)),
@@ -55,6 +55,29 @@ def test_a_run_passes_when_every_check_does() -> None:
 def test_a_run_the_agent_could_not_end_is_not_judged() -> None:
     broken = replace(GOOD, error="429")
     assert compare.judge(TASKS[0], broken, Path("/nowhere")) == ("agent_error", ())
+
+
+def test_a_run_that_reached_its_own_limit_counts_as_failed() -> None:
+    lost = replace(GOOD, lost="error_max_budget_usd")
+    assert compare.judge(TASKS[0], lost, Path("/nowhere")) == ("failed", (compare.UNFINISHED,))
+
+
+def test_a_check_that_breaks_on_what_the_agent_left_is_missed_and_says_why() -> None:
+    def breaks(evidence: Evidence) -> bool:
+        raise FileNotFoundError("no stack.env")
+
+    task = Task("one", "First?", True, (Check("reads a file", breaks), *TASKS[0].checks))
+
+    outcome, missed = compare.judge(task, GOOD, Path("/nowhere"))
+
+    assert outcome == "failed"
+    assert len(missed) == 1 and missed[0].startswith("reads a file (") and "stack.env" in missed[0]
+
+
+def test_a_session_of_another_cli_version_is_an_agent_error() -> None:
+    assert compare.same_cli(GOOD, SETUP) == GOOD
+    other = compare.same_cli(replace(GOOD, cli="2.2.0"), SETUP)
+    assert other.error is not None and "2.2.0" in other.error
 
 
 def execute(outcomes: list[Transcript], max_usd: float) -> tuple[list[Run], str, str]:
@@ -150,17 +173,3 @@ def test_a_file_of_runs_is_never_overwritten_and_resume_needs_one(tmp_path: Path
     assert "does not exist" in refused(*options, "--resume")
     file.touch()
     assert "--resume" in refused(*options)
-
-
-def test_nothing_starts_while_a_stack_is_up(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(compare.shutil, "which", lambda name: name)
-    monkeypatch.setattr(compare, "_output", lambda *command: "")
-    monkeypatch.setattr(compare, "open_ports", lambda: [5440])
-    out = str(tmp_path / "runs.jsonl")
-
-    message = refused("--before", "HEAD", "--model", "sonnet", "--max-usd", "1", "--out", out)
-
-    assert "5440" in message
-    assert not Path(out).exists()

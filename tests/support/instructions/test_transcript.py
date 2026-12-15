@@ -47,6 +47,7 @@ def test_the_answer_the_commands_and_the_figures_are_read() -> None:
     assert read.cost_usd == 0.12
     assert read.cli == "2.1.317"
     assert read.error is None
+    assert read.lost is None
 
 
 def test_the_first_prompt_counts_every_kind_of_input_token() -> None:
@@ -78,10 +79,13 @@ def test_a_failed_result_is_an_error_with_its_text() -> None:
     assert transcript.parse(stream(INIT, failed)).error == "success: API Error: 429 limit reached"
 
 
-def test_a_run_stopped_by_its_budget_is_an_error_that_has_no_text() -> None:
+def test_a_run_stopped_by_its_budget_is_lost_and_no_error_of_the_service() -> None:
     stopped = {"type": "result", "subtype": "error_max_budget_usd", "is_error": True}
 
-    assert transcript.parse(stream(INIT, stopped)).error == "error_max_budget_usd"
+    read = transcript.parse(stream(INIT, stopped))
+
+    assert read.lost == "error_max_budget_usd"
+    assert read.error is None
 
 
 def test_a_line_that_is_no_json_is_skipped() -> None:

@@ -84,6 +84,6 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
   `COMMIT`, with today's and with none, and counts what each one gets right. Only the owner
   launches it: 90 sessions by default, for hours, on the owner's Claude plan or bill. It writes one
   line for each run to the `--out` file and prints a summary at the end. `--runs` sets how often
-  each task runs (5), `--task` picks one task, `--effort` sets the effort (medium) and `--resume`
-  goes on with a file that was cut short. It needs a committed tree and no stack running. It exits
-  0, 1 when it stopped before the last run, and 2 when it refused to start.
+  each task runs (5), `--task` and `--variant` pick some of them, `--effort` sets the effort
+  (medium) and `--resume` goes on with a file that was cut short. It needs a committed tree. It
+  exits 0, 1 when it stopped before the last run, and 2 when it refused to start.

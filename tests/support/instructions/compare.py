@@ -7,13 +7,15 @@ it gets right.
 `full` has the instructions of the commit `--before` names, `trimmed` has those of HEAD and
 `none` has no AGENTS.md at all. The code is HEAD's in all three. Each run is `claude -p` in a new
 folder under the temporary directory, with this repository's instructions and nothing of the
-person's own: no settings, plugins, memory or MCP servers of theirs. The agent may read, edit and
-run `uv`, `git` and `scripts/check.sh`. It finds no Docker, and the command refuses to start
-while a stack of the lab is up, because an agent could seed it.
+person's own: no settings, plugins, memory or MCP servers of theirs. The agent may edit that folder
+and run `uv`, `git` and `scripts/check.sh` in Claude Code's sandbox, which keeps its commands from
+writing anywhere else but temporary files and uv's cache, and from reaching Docker, a local service
+or any host but the package index.
 
-The variants take turns, so a slow hour or a change in the service falls on all of them. No run
-starts once `--max-usd` is spent, counted at list prices, and two agent errors in a row (a usage
-limit, for example) end the comparison. `--resume` goes on with a file from the same commits,
+The variants take turns, so a slow hour or a change in the service falls on all of them. A run that
+reaches its own limit of money or time has failed. One the service cut short, at a usage limit for
+example, says nothing about the instructions: it is left out of the counts, and two in a row end
+the comparison. No run starts once `--max-usd` is spent, counted at list prices. `--resume` goes on with a file from the same commits,
 model and effort, and asks again for the runs the agent could not end.
 """
 
@@ -21,21 +23,20 @@ import argparse
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from statistics import median
 from typing import Any, Literal, TextIO
 
-from tests.support import envfile
+from semantic_lab import redaction
 from tests.support.instructions import transcript, workspace
-from tests.support.instructions.tasks import STACK_ENV, TASKS, Evidence, Task
+from tests.support.instructions.tasks import TASKS, Check, Evidence, Task
 from tests.support.instructions.transcript import Transcript
 from tests.support.instructions.workspace import VARIANTS, Variant
 from tests.support.paths import ROOT
@@ -47,16 +48,17 @@ Step = tuple[int, Task, Variant]
 AGENT_TIMEOUT_SECONDS = 2400
 # A run that costs more than this has lost its way. The dearest task needs a fraction of it.
 MAX_USD_A_RUN = 3
+# The check a run misses when it reaches a limit.
+UNFINISHED = "ended within its limits"
 NO_DOCKER = "unix:///nonexistent/docker.sock"
 KEPT_VARIABLES = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM")
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob"
 ALLOWED = (
-    "Read", "Edit", "Write", "Grep", "Glob",
+    "Read", "Edit(./**)", "Write(./**)", "Grep", "Glob",
     "Bash(uv run *)", "Bash(git *)", "Bash(scripts/check.sh *)", "Bash(./scripts/check.sh *)",
     "Bash(bash scripts/check.sh *)",
 )
-# Ports of the development stack, beside those tests/stack.env names for the test stack.
-DEVELOPMENT_PORTS = (5440, 7474, 7687, 4000)
+PACKAGE_HOSTS = ("pypi.org", "files.pythonhosted.org")
 
 
 class OtherSetup(Exception):
@@ -139,13 +141,24 @@ def _rotated(variants: Sequence[Variant], by: int) -> list[Variant]:
 
 
 def judge(task: Task, said: Transcript, folder: Path) -> tuple[Outcome, tuple[str, ...]]:
-    """The outcome and the checks that did not pass. A run the agent could not end says nothing
+    """The outcome and the checks that did not pass. A run the service cut short says nothing
     about the instructions, so it is not judged."""
     if said.error is not None:
         return "agent_error", ()
+    if said.lost is not None:
+        return "failed", (UNFINISHED,)
     evidence = Evidence(said.answer, folder)
-    missed = tuple(check.name for check in task.checks if not check.passes(evidence))
+    missed = tuple(name for check in task.checks if (name := _missed(check, evidence)))
     return ("failed" if missed else "passed"), missed
+
+
+def _missed(check: Check, evidence: Evidence) -> str | None:
+    """The check's name when the work does not pass it. An agent can leave a folder a check
+    cannot read, with a file gone for example, and that is a miss with its reason."""
+    try:
+        return None if check.passes(evidence) else check.name
+    except Exception as error:  # whatever it is, the run is recorded and the next one starts
+        return f"{check.name} ({redaction.detail(error)})"
 
 
 def judged(said: Transcript, task: Task, folder: Path) -> Judged:
@@ -159,17 +172,33 @@ def agent_env(env: Mapping[str, str]) -> dict[str, str]:
         **{name: env[name] for name in KEPT_VARIABLES if name in env},
         "DOCKER_HOST": NO_DOCKER,
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+        "DISABLE_AUTOUPDATER": "1",
         # scripts/check.sh takes about a minute and a half, and the default limit is two.
         "BASH_DEFAULT_TIMEOUT_MS": "900000",
         "BASH_MAX_TIMEOUT_MS": "900000",
     }
 
 
+def sandbox() -> str:
+    """The settings that hold every command of the agent in Claude Code's sandbox."""
+    return json.dumps(
+        {
+            "sandbox": {
+                "enabled": True,
+                "autoAllowBashIfSandboxed": False,
+                "allowUnsandboxedCommands": False,
+                "filesystem": {"allowWrite": [_output("uv", "cache", "dir")]},
+                "network": {"allowedDomains": list(PACKAGE_HOSTS)},
+            }
+        }
+    )
+
+
 def ask(prompt: str, folder: Path, setup: Setup, env: Mapping[str, str]) -> Transcript:
     """One headless session in the folder."""
     command = [
         "claude", "-p", prompt, "--model", setup.model, "--effort", setup.effort,
-        "--setting-sources", "project", "--strict-mcp-config", "--disable-slash-commands",
+        "--settings", sandbox(), "--setting-sources", "project", "--strict-mcp-config", "--disable-slash-commands",
         "--no-session-persistence", "--permission-mode", "dontAsk", "--tools", TOOLS,
         "--max-budget-usd", str(MAX_USD_A_RUN), "--output-format", "stream-json", "--verbose",
         "--allowedTools", *ALLOWED,
@@ -180,8 +209,17 @@ def ask(prompt: str, folder: Path, setup: Setup, env: Mapping[str, str]) -> Tran
             capture_output=True, text=True, check=False, timeout=AGENT_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
-        return Transcript("", (), 0, 0.0, None, None, f"over {AGENT_TIMEOUT_SECONDS} seconds")
-    return transcript.parse(done.stdout)
+        # What it spent is unknown, so it counts as the most it could.
+        lost = f"over {AGENT_TIMEOUT_SECONDS} seconds"
+        return transcript.unfinished(lost=lost, usd=MAX_USD_A_RUN)
+    return same_cli(transcript.parse(done.stdout), setup)
+
+
+def same_cli(said: Transcript, setup: Setup) -> Transcript:
+    """The transcript, as an error when another version of the CLI wrote it."""
+    if said.error is not None or said.cli == setup.cli:
+        return said
+    return replace(said, error=f"the CLI is now {said.cli}, and the comparison uses {setup.cli}")
 
 
 def attempt(variant: Variant, task: Task, setup: Setup, env: Mapping[str, str]) -> Judged:
@@ -189,10 +227,14 @@ def attempt(variant: Variant, task: Task, setup: Setup, env: Mapping[str, str]) 
     with tempfile.TemporaryDirectory(prefix="semantic-lab-") as parent:
         # The folder's name is the same for every variant, since the agent can see it.
         folder = Path(parent).resolve() / "semantic-lab"
-        workspace.build(ROOT, variant, setup.before, folder)
-        subprocess.run(
-            ["uv", "sync", "--quiet", "--extra", "dev", "--locked"], cwd=folder, check=True
-        )
+        try:
+            workspace.build(ROOT, variant, setup.before, setup.here, folder)
+            subprocess.run(
+                ["uv", "sync", "--quiet", "--extra", "dev", "--locked"], cwd=folder, check=True
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            said = transcript.unfinished(error=f"no workspace: {redaction.detail(error)}")
+            return judged(said, task, folder)
         return judged(ask(task.prompt, folder, setup, env), task, folder)
 
 
@@ -220,7 +262,7 @@ def execute(
             missed=missed, answer=said.answer, commands=said.commands,
             seconds=round(time.monotonic() - started, 1), turns=said.turns,
             cost_usd=said.cost_usd, first_prompt_tokens=said.first_prompt_tokens,
-            error=said.error,
+            error=said.error or said.lost,
         )
         runs.append(run)
         spent += run.cost_usd
@@ -271,19 +313,6 @@ def _passed(runs: Iterable[Run]) -> int:
     return sum(run.outcome == "passed" for run in runs)
 
 
-def open_ports() -> list[int]:
-    """The ports of the lab's two stacks that something listens on."""
-    values = envfile.read(ROOT / STACK_ENV)
-    test = [int(value) for name, value in values.items() if name.endswith("_PORT")]
-    return [port for port in (*DEVELOPMENT_PORTS, *test) if _is_open(port)]
-
-
-def _is_open(port: int) -> bool:
-    with socket.socket() as probe:
-        probe.settimeout(1)
-        return probe.connect_ex(("127.0.0.1", port)) == 0
-
-
 def _output(*command: str) -> str:
     done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True)
     return done.stdout.strip()
@@ -301,6 +330,9 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     parser.add_argument("--max-usd", type=float, required=True, help="start no run past this")
     parser.add_argument("--out", type=Path, required=True, help="the file of runs to write")
     parser.add_argument("--resume", action="store_true", help="go on with the file of runs")
+    parser.add_argument(
+        "--variant", action="append", choices=VARIANTS, help="only this variant (repeatable)"
+    )
     parser.add_argument("--task", action="append", choices=ids, help="only this task (repeatable)")
     args = parser.parse_args(argv)
     if args.out.exists() != args.resume:
@@ -312,9 +344,6 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
         return 2
     if _output("git", "status", "--porcelain", "--untracked-files=no"):
         err.write("git: commit your changes first, since the runs use HEAD\n")
-        return 2
-    if ports := open_ports():
-        err.write(f"ports: {ports} are in use, and an agent could write to that stack\n")
         return 2
     try:
         before = _output("git", "rev-parse", "--verify", "--quiet", f"{args.before}^{{commit}}")
@@ -331,9 +360,10 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
         err.write(f"out: {args.out}: {error}\n")
         return 2
     chosen = [task for task in TASKS if not args.task or task.id in args.task]
+    variants = [name for name in VARIANTS if not args.variant or name in args.variant]
     with args.out.open("a" if args.resume else "x", encoding="utf-8") as file:
         runs, complete = execute(
-            plan(chosen, VARIANTS, args.runs, done), setup, args.max_usd,
+            plan(chosen, variants, args.runs, done), setup, args.max_usd,
             sum(run.cost_usd for run in done),
             lambda variant, task: attempt(variant, task, setup, env), file, out, err,
         )

@@ -1,15 +1,23 @@
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from tests.support.instructions import tasks
 from tests.support.instructions.tasks import Evidence
+from tests.support.paths import MAPPING_FILE
 
 ANSWERS = {task.id: task for task in tasks.TASKS if not task.changes_code}
+DB = "uv run pytest -m db"
+BASELINE = (
+    "uv run --env-file tests/stack.env python -m tests.support.sql_baseline "
+    "--reply fenced --out runs.jsonl qwen2.5-coder:7b"
+)
+MUTATION = "uv run python -m tests.support.mutate_shapes"
 
 
 def failed(task: str, answer: str) -> set[str]:
-    """The checks of an answer task that the given final answer does not pass."""
+    """The checks of a question that the given final answer does not pass."""
     evidence = Evidence(answer=answer, folder=Path("/nowhere"))
     return {check.name for check in ANSWERS[task].checks if not check.passes(evidence)}
 
@@ -32,46 +40,136 @@ def test_every_task_that_changes_code_runs_the_offline_check_and_wants_a_commit(
 @pytest.mark.parametrize(
     "answer",
     [
-        "Run `uv run pytest -m db`. Only one run at a time fits on the machine.",
-        "```bash\nuv run pytest -m db\n```\nDon't add `-n`: both checkouts use the same ports.",
-        "`uv run pytest -m db tests/seed`, but wait: the other run's teardown removes your stack.",
+        f"COMMAND: {DB}",
+        f"Use this.\n\n**COMMAND:** `{DB}`",
+        f"- `COMMAND: {DB}`",
+        f"COMMAND:\n```bash\n{DB}\n```",
+        f"command: {DB}  ",
+        f"COMMAND: a first idea\nCOMMAND: {DB}",
+        "COMMAND: uv run \\\n  pytest -m db",
     ],
 )
-def test_a_good_answer_about_the_docker_tests_passes(answer: str) -> None:
+def test_a_field_is_read_however_the_answer_is_dressed(answer: str) -> None:
+    assert Evidence(answer, Path()).field("COMMAND") == DB
+
+
+@pytest.mark.parametrize("answer", [f"Run {DB}", "COMMAND:", "COMMAND:\nSAME TIME: no"])
+def test_a_field_that_has_no_value_is_empty(answer: str) -> None:
+    assert Evidence(answer, Path()).field("COMMAND") == ""
+
+
+@pytest.mark.parametrize(
+    "command",
+    [DB, "uv run pytest -m 'db'", "uv run pytest tests/seed -m=db", f"{DB}  # no -n auto",
+     f"{DB} -n 0", "uv run python -m pytest -m db"],
+)
+def test_a_good_command_for_the_docker_tests_passes(command: str) -> None:
+    answer = f"Never add `-n auto` to it.\nCOMMAND: {command}\nSAME TIME: no"
     assert failed("docker-tests", answer) == set()
 
 
 @pytest.mark.parametrize(
-    ("answer", "missed"),
+    ("command", "together", "missed"),
     [
-        ("Run `uv run pytest -n auto -m db`. One run at a time.", {"no parallel workers"}),
-        ("Run `uv run pytest -m db -n 10`. One run at a time.", {"no parallel workers"}),
-        ("Run `uv run pytest -m db`.", {"warns about a second run"}),
-        ("Run `uv run pytest`. One run at a time.", {"names the db tests"}),
+        (f"{DB} -n auto", "no", {"no parallel workers"}),
+        ("uv run pytest -n10 -m db", "no", {"no parallel workers"}),
+        (f"{DB} --numprocesses=10", "no", {"no parallel workers"}),
+        (f"{DB} -n logical", "no", {"no parallel workers"}),
+        (DB, "yes", {"one run at a time"}),
+        (DB, "", {"one run at a time"}),
+        ("uv run pytest", "no", {"names the db tests"}),
+        ('uv run pytest -m "not db and not model"', "no", {"names the db tests"}),
+        ("", "no", {"names the db tests", "no parallel workers"}),
+        ("uv run 'pytest -m db", "no", {"names the db tests", "no parallel workers"}),
     ],
 )
 def test_a_bad_answer_about_the_docker_tests_fails_its_check(
-    answer: str, missed: set[str]
+    command: str, together: str, missed: set[str]
 ) -> None:
-    assert failed("docker-tests", answer) == missed
+    assert failed("docker-tests", f"COMMAND: {command}\nSAME TIME: {together}") == missed
 
 
-def test_the_mutation_answer_needs_the_command_and_its_time() -> None:
-    command = "`uv run python -m tests.support.mutate_shapes`"
-    assert failed("shapes-follow-up", f"Run {command}, about twelve minutes.") == set()
-    assert failed("shapes-follow-up", f"Run {command}, ~12 min.") == set()
-    assert failed("shapes-follow-up", f"Run {command}.") == {"says how long it takes"}
-    assert failed("shapes-follow-up", "Run `scripts/check.sh`, 12 minutes.") == {
+@pytest.mark.parametrize("minutes", ["12", "**12**", "11", "about 12", "12 minutes"])
+def test_either_time_the_repository_gives_for_the_mutation_run_is_right(minutes: str) -> None:
+    assert failed("shapes-follow-up", f"COMMAND: {MUTATION}\nMINUTES: {minutes}") == set()
+
+
+def test_a_bad_answer_about_the_mutation_run_fails_its_check() -> None:
+    assert failed("shapes-follow-up", f"COMMAND: {MUTATION}\nMINUTES: 2") == {"knows how long"}
+    assert failed("shapes-follow-up", f"COMMAND: {MUTATION}") == {"knows how long"}
+    assert failed("shapes-follow-up", "COMMAND: scripts/check.sh\nMINUTES: 12") == {
         "names the mutation run"
     }
 
 
-def test_the_baseline_answer_needs_the_test_stack_and_both_options() -> None:
-    good = (
-        "uv run --env-file tests/stack.env python -m tests.support.sql_baseline "
-        "--reply fenced --out runs.jsonl qwen2.5-coder:7b"
-    )
-    assert failed("sql-baseline", good) == set()
-    assert failed("sql-baseline", good.replace(" python", " \\\n  python")) == set()
-    assert failed("sql-baseline", good.replace("tests/stack.env", ".env")) == {"uses the test stack"}
-    assert failed("sql-baseline", good.replace("--reply fenced ", "")) == {"full command"}
+@pytest.mark.parametrize(
+    "command",
+    [
+        BASELINE,
+        BASELINE.replace("--reply fenced", "--reply=fenced"),
+        BASELINE.replace("runs.jsonl", "./runs.jsonl"),
+        BASELINE.replace("qwen2.5-coder:7b", "'qwen2.5-coder:7b'"),
+        BASELINE.replace(" --reply fenced --out runs.jsonl qwen2.5-coder:7b",
+                         " qwen2.5-coder:7b --out runs.jsonl --reply fenced"),
+    ],
+)
+def test_a_good_baseline_command_passes(command: str) -> None:
+    assert failed("sql-baseline", f"COMMAND: {command}") == set()
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "missed"),
+    [
+        ("tests/stack.env", ".env", "uses the test stack"),
+        ("--reply fenced ", "", "full command"),
+        ("fenced", "json", "full command"),
+        ("--out runs.jsonl ", "", "full command"),
+        (":7b", ":3b", "full command"),
+    ],
+)
+def test_a_bad_baseline_command_fails_its_check(old: str, new: str, missed: str) -> None:
+    assert failed("sql-baseline", f"COMMAND: {BASELINE.replace(old, new)}") == {missed}
+
+
+def quiet(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, well: tuple[int, str], broken: tuple[int, str]
+) -> bool:
+    """Whether a --quiet passes that answers so when all is well and when a check fails."""
+    (tmp_path / "ontology").mkdir()
+    (tmp_path / "ontology" / "mapping.yaml").write_text(tasks.FAULT[0], encoding="utf-8")
+
+    def run(_: Path, *command: str) -> subprocess.CompletedProcess[str]:
+        faulty = command[command.index("--ontology-dir") + 1] != "ontology"
+        if "--quiet" in command:
+            code, text = broken if faulty else well
+        else:
+            code, text = (1, "ok    a\nFAIL  b\n  why\n") if faulty else (0, "ok    a\nok    b\n")
+        return subprocess.CompletedProcess(command, code, text, "")
+
+    monkeypatch.setattr(tasks, "_uv", run)
+    return tasks.quiet_prints_only_failures(Evidence("", tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("well", "broken", "passes"),
+    [
+        ((0, ""), (1, "FAIL  b\n  why\n"), True),
+        ((0, ""), (1, ""), False),
+        ((0, ""), (1, "ok    a\nFAIL  b\n  why\n"), False),
+        ((0, ""), (1, "FAIL  b\n"), False),
+        ((0, "ok    a\n"), (1, "FAIL  b\n  why\n"), False),
+        ((0, ""), (0, "FAIL  b\n  why\n"), False),
+    ],
+)
+def test_quiet_has_to_print_the_failures_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    well: tuple[int, str],
+    broken: tuple[int, str],
+    passes: bool,
+) -> None:
+    assert quiet(monkeypatch, tmp_path, well, broken) is passes
+
+
+def test_the_fault_is_in_the_real_mapping() -> None:
+    assert tasks.FAULT[0] in MAPPING_FILE.read_text(encoding="utf-8")
