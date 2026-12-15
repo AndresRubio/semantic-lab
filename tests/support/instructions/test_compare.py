@@ -1,0 +1,166 @@
+import io
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from tests.support.instructions import compare
+from tests.support.instructions.compare import Run, Setup
+from tests.support.instructions.tasks import Check, Task
+from tests.support.instructions.transcript import Transcript
+from tests.support.instructions.workspace import Variant
+
+SETUP = Setup(before="aaa", here="bbb", model="sonnet", effort="medium", cli="2.1.317")
+GOOD = Transcript("yes", (), 2, 0.5, 9000, "2.1.317", None)
+TASKS = (
+    Task("one", "First?", False, (Check("says yes", lambda e: e.answer == "yes"),)),
+    Task("two", "Second?", False, (Check("says yes", lambda e: e.answer == "yes"),)),
+)
+
+
+def a_run(variant: Variant, task: str, repetition: int = 1, **changes: object) -> Run:
+    run = Run(
+        setup=SETUP, variant=variant, task=task, repetition=repetition, outcome="passed",
+        missed=(), answer="yes", commands=(), seconds=1.0, turns=2, cost_usd=0.5,
+        first_prompt_tokens=9000, error=None,
+    )
+    return replace(run, **changes)  # type: ignore[arg-type]  # the fields come by name
+
+
+def test_the_plan_takes_the_variants_in_turn() -> None:
+    plan = compare.plan(TASKS, ("full", "none"), 2, done=[])
+
+    assert [(r, t.id, v) for r, t, v in plan] == [
+        (1, "one", "full"), (1, "one", "none"), (1, "two", "none"), (1, "two", "full"),
+        (2, "one", "none"), (2, "one", "full"), (2, "two", "full"), (2, "two", "none"),
+    ]
+
+
+def test_a_resumed_plan_leaves_out_what_ran_and_repeats_what_the_agent_could_not_end() -> None:
+    done = [a_run("full", "one"), a_run("none", "one", outcome="agent_error", error="429")]
+
+    plan = compare.plan(TASKS, ("full", "none"), 1, done)
+
+    assert [(t.id, v) for _, t, v in plan] == [("one", "none"), ("two", "none"), ("two", "full")]
+
+
+def test_a_run_passes_when_every_check_does() -> None:
+    assert compare.judge(TASKS[0], GOOD, Path("/nowhere")) == ("passed", ())
+    assert compare.judge(TASKS[0], replace(GOOD, answer="no"), Path("/nowhere")) == (
+        "failed", ("says yes",),
+    )
+
+
+def test_a_run_the_agent_could_not_end_is_not_judged() -> None:
+    broken = replace(GOOD, error="429")
+    assert compare.judge(TASKS[0], broken, Path("/nowhere")) == ("agent_error", ())
+
+
+def execute(outcomes: list[Transcript], max_usd: float) -> tuple[list[Run], str, str]:
+    """Run the plan of both tasks and two variants with an agent that replies in turn."""
+    replies = iter(outcomes)
+    file, err = io.StringIO(), io.StringIO()
+    runs, _ = compare.execute(
+        compare.plan(TASKS, ("full", "none"), 1, done=[]), SETUP, max_usd, 0.0,
+        lambda variant, task: (next(replies), "passed", ()), file, io.StringIO(), err,
+    )
+    return runs, file.getvalue(), err.getvalue()
+
+
+def test_each_run_is_one_line_that_reads_back() -> None:
+    runs, text, _ = execute([GOOD] * 4, max_usd=10)
+
+    assert len(runs) == 4
+    assert [compare.read_run(line) for line in text.splitlines()] == runs
+
+
+def test_no_run_starts_once_the_budget_is_spent() -> None:
+    runs, _, err = execute([GOOD] * 4, max_usd=1.0)
+
+    assert len(runs) == 2
+    assert "stopped" in err and "1.00" in err
+
+
+def test_two_agent_errors_in_a_row_stop_the_comparison() -> None:
+    broken = replace(GOOD, error="429 limit")
+    replies = iter([GOOD, broken, broken, GOOD])
+    err = io.StringIO()
+
+    runs, clean = compare.execute(
+        compare.plan(TASKS, ("full", "none"), 1, done=[]), SETUP, 10, 0.0,
+        lambda variant, task: compare.judged(next(replies), task, Path("/nowhere")),
+        io.StringIO(), io.StringIO(), err,
+    )
+
+    assert len(runs) == 3 and not clean
+    assert "429 limit" in err.getvalue()
+
+
+def test_the_summary_counts_by_variant_and_by_task_and_leaves_agent_errors_out() -> None:
+    runs = [
+        a_run("full", "one"), a_run("full", "two", outcome="failed", missed=("says yes",)),
+        a_run("none", "one", outcome="agent_error", error="429", cost_usd=0.1),
+        a_run("none", "two", first_prompt_tokens=6000),
+    ]
+
+    text = "\n".join(compare.summary(runs))
+
+    assert "full  1 of 2 passed" in text
+    assert "none  1 of 1 passed" in text and "1 agent error" in text
+    assert "first prompt 6000 tokens" in text
+    assert "two  full 0/1  none 1/1" in text
+    assert "full  two  says yes  1" in text
+
+
+def test_a_resumed_file_from_another_setup_is_refused(tmp_path: Path) -> None:
+    file = tmp_path / "runs.jsonl"
+    file.write_text(compare.line(a_run("full", "one")) + "\n", encoding="utf-8")
+
+    assert len(compare.read_runs(file, SETUP)) == 1
+    with pytest.raises(compare.OtherSetup, match="model"):
+        compare.read_runs(file, replace(SETUP, model="opus"))
+
+
+def test_the_agent_gets_no_variable_of_the_session_that_starts_it() -> None:
+    env = compare.agent_env(
+        {"PATH": "/bin", "HOME": "/h", "CLAUDE_CODE_SESSION_ID": "x", "SEMANTIC_LAB_MODEL": "m"}
+    )
+
+    assert env["PATH"] == "/bin" and env["HOME"] == "/h"
+    assert "CLAUDE_CODE_SESSION_ID" not in env and "SEMANTIC_LAB_MODEL" not in env
+    assert env["DOCKER_HOST"] == compare.NO_DOCKER
+
+
+def test_the_lines_of_the_file_hold_the_setup() -> None:
+    assert json.loads(compare.line(a_run("full", "one")))["setup"]["before"] == "aaa"
+
+
+def refused(*argv: str) -> str:
+    """The message of a command line that is refused before any agent starts."""
+    err = io.StringIO()
+    assert compare.main(argv, {}, io.StringIO(), err) == 2
+    return err.getvalue()
+
+
+def test_a_file_of_runs_is_never_overwritten_and_resume_needs_one(tmp_path: Path) -> None:
+    file = tmp_path / "runs.jsonl"
+    options = ("--before", "HEAD", "--model", "sonnet", "--max-usd", "1", "--out", str(file))
+
+    assert "does not exist" in refused(*options, "--resume")
+    file.touch()
+    assert "--resume" in refused(*options)
+
+
+def test_nothing_starts_while_a_stack_is_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(compare.shutil, "which", lambda name: name)
+    monkeypatch.setattr(compare, "_output", lambda *command: "")
+    monkeypatch.setattr(compare, "open_ports", lambda: [5440])
+    out = str(tmp_path / "runs.jsonl")
+
+    message = refused("--before", "HEAD", "--model", "sonnet", "--max-usd", "1", "--out", out)
+
+    assert "5440" in message
+    assert not Path(out).exists()

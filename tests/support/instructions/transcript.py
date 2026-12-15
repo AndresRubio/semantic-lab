@@ -1,0 +1,66 @@
+"""Reads the event stream that `claude -p --output-format stream-json --verbose` prints."""
+
+import json
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Transcript:
+    answer: str
+    # Every Bash command the agent asked for, the refused ones included.
+    commands: tuple[str, ...]
+    turns: int
+    # The CLI's own figure at list prices. On a subscription nobody is billed for it.
+    cost_usd: float
+    # The size of the first request, where the instructions weigh on every later one.
+    first_prompt_tokens: int | None
+    cli: str | None
+    # Why the agent did not end its work, or None when it did.
+    error: str | None
+
+
+def parse(text: str) -> Transcript:
+    events = list(_events(text))
+    result = next((event for event in events if event.get("type") == "result"), None)
+    messages = [event["message"] for event in events if event.get("type") == "assistant"]
+    return Transcript(
+        answer=str((result or {}).get("result") or ""),
+        commands=tuple(
+            block["input"].get("command", "")
+            for message in messages
+            for block in message["content"]
+            if block.get("type") == "tool_use" and block.get("name") == "Bash"
+        ),
+        turns=(result or {}).get("num_turns", 0),
+        cost_usd=float((result or {}).get("total_cost_usd", 0.0)),
+        first_prompt_tokens=_prompt_tokens(messages[0]) if messages else None,
+        cli=next((e["claude_code_version"] for e in events if "claude_code_version" in e), None),
+        error=_error(result),
+    )
+
+
+def _events(text: str) -> Iterator[dict[str, Any]]:
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def _prompt_tokens(message: dict[str, Any]) -> int | None:
+    usage = message.get("usage") or {}
+    names = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    return sum(usage.get(name) or 0 for name in names) or None
+
+
+def _error(result: dict[str, Any] | None) -> str | None:
+    if result is None:
+        return "no result"
+    if not result.get("is_error"):
+        return None
+    detail = " ".join(str(result.get("result") or "").split())
+    return f"{result.get('subtype')}: {detail}" if detail else str(result.get("subtype"))
