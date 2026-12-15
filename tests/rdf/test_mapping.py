@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -309,19 +310,51 @@ def test_the_two_conditional_classes(mapping: Mapping) -> None:
     }
 
 
-def test_the_neo4j_targets_of_the_file(mapping: Mapping) -> None:
-    classes = {e.iri: e.neo4j for e in mapping.classes}
-    properties = {e.iri: e.neo4j for e in mapping.properties}
-    assert all(target is not None for target in classes.values())
+RELATIONSHIP_TYPES = {
+    "affects": "AFFECTS",
+    "batchOf": "BATCH_OF",
+    "category": "CATEGORY",
+    "flavourNote": "FLAVOUR_NOTE",
+    "harvestedFrom": "HARVESTED_FROM",
+    "heldBy": "HELD_BY",
+    "inRegion": "IN_REGION",
+    "memberOf": "MEMBER_OF",
+    "originRegion": "ORIGIN_REGION",
+    "placedBy": "PLACED_BY",
+    "process": "PROCESS",
+    "producedBy": "PRODUCED_BY",
+    "shippedIn": "SHIPPED_IN",
+}
+ENDPOINTS: dict[str, Literal["start", "end"]] = {
+    "componentOf": "start",
+    "lineOf": "start",
+    "fromLot": "end",
+    "fromBatch": "end",
+}
+PROJECTED_CLASSES = {"BatchComponent": "ROASTED_FROM", "OrderLine": "CONTAINS"}
+
+
+def test_the_neo4j_targets_of_the_file(mapping: Mapping, ontology: Ontology) -> None:
+    properties: dict[str, PropertyTarget | RelationshipTarget | EndpointTarget | None] = {}
+    for term in ontology.properties:
+        name = term.iri.removeprefix(SL)
+        if term.kind == "datatype":
+            properties[term.iri] = PropertyTarget(name)
+        elif name in RELATIONSHIP_TYPES:
+            properties[term.iri] = RelationshipTarget(RELATIONSHIP_TYPES[name])
+        elif name in ENDPOINTS:
+            properties[term.iri] = EndpointTarget(ENDPOINTS[name])
+        else:
+            properties[term.iri] = None
     assert [iri for iri, target in properties.items() if target is None] == [SL + "sells"]
-    assert classes[SL + "BatchComponent"] == RelationshipTarget("ROASTED_FROM")
-    assert classes[SL + "OrderLine"] == RelationshipTarget("CONTAINS")
-    assert classes[SL + "Blend"] == NodeTarget("Blend")
-    assert classes[SL + "Lot"] == NodeTarget("Lot")
-    assert properties[SL + "componentOf"] == EndpointTarget("start")
-    assert properties[SL + "lineOf"] == EndpointTarget("start")
-    assert properties[SL + "fromLot"] == EndpointTarget("end")
-    assert properties[SL + "fromBatch"] == EndpointTarget("end")
-    assert properties[SL + "share"] == PropertyTarget("share")
-    assert properties[SL + "code"] == PropertyTarget("code")
-    assert properties[SL + "producedBy"] == RelationshipTarget("PRODUCED_BY")
+    assert {e.iri: e.neo4j for e in mapping.properties} == properties
+    classes: dict[str, NodeTarget | RelationshipTarget] = {}
+    for ontology_class in ontology.classes:
+        name = ontology_class.iri.removeprefix(SL)
+        classes[ontology_class.iri] = (
+            RelationshipTarget(PROJECTED_CLASSES[name])
+            if name in PROJECTED_CLASSES
+            else NodeTarget(name)
+        )
+    assert {e.iri: e.neo4j for e in mapping.classes} == classes
+    assert len(properties) + len(classes) == 64

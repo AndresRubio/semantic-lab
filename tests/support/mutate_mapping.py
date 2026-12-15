@@ -25,6 +25,7 @@ from typing import Literal, get_args
 from rdflib import Graph
 
 from semantic_lab.commands.ontology import DEFAULT_ORDERS
+from semantic_lab.domain import graph
 from semantic_lab.domain.errors import MappingError
 from semantic_lab.domain.mapping import Mapping, problems
 from semantic_lab.domain.ontology import NAMESPACE, Ontology
@@ -80,7 +81,7 @@ def load() -> World:
 
 def refused_by(mapping: Mapping, world: World) -> CheckName | None:
     """The first check that refuses the mapping, in the command's order, or None."""
-    if problems(mapping, world.ontology, world.taxonomy):
+    if problems(mapping, world.ontology, world.taxonomy) or graph.problems(mapping, world.ontology):
         return "the mapping check"
     try:
         data = export(world.sample, world.taxonomy, world.ontology, mapping)
