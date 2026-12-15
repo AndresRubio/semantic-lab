@@ -324,6 +324,17 @@ query that ends its own connection, `select pg_terminate_backend(pg_backend_pid(
 `sql_error` of its run, and the tool then names the run and exits 1, because every later query
 would fail on the closed connection and be counted against its model.
 
+On 2026-12-15 the tool was run as a process against the test stack, once with
+`qwen2.5-coder:3b` and several times with a scripted server in the place of Ollama. The real
+model wrote the same 24 queries as on 2026-12-09, with the same outcome, rows and detail on
+every line. Four things the runs showed were changed that day. The last model of a run stayed
+in Ollama's memory after the tool ended, and now each model is asked to leave when its
+questions are asked. An interrupt printed a traceback of 80 lines and no summary, and now
+prints one line and the summary, with the line of a model whose runs were cut short marked
+so. A run that asked no model left an empty `--out` file that the next run refused, and now
+leaves none. An answer from Ollama that was JSON and no object stopped the run with a
+traceback, and is now the `model_error` of its run.
+
 Until 2026-12-10 the tool also looked for a second statement itself, with a regular expression,
 before the query reached Postgres. It was wrong both ways: it refused the one statement
 `select E'it\'s; fine'`, and it let `select 1 as a$b$ ; commit; create table mine (n integer); -- $b$`
