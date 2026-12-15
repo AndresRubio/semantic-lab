@@ -52,8 +52,9 @@ a minute after `up` and run it again if one of them is not ready. The seed comma
 row count of each of the 17 tables. The questions command prints `ok` for each of the twelve
 stored answers. The ontology command prints four `ok` lines and needs no Docker at all.
 
-`docker compose down` stops the stack and keeps its data. [`AGENTS.md`](AGENTS.md) lists every
-command with what it writes.
+`docker compose down` stops the stack and keeps its data. The other commands, with what each one
+writes, are in [`commands.md`](docs/superpowers/specs/commands.md), and the checks are in
+[`AGENTS.md`](AGENTS.md).
 
 ## A first result: SQL from a local model
 
