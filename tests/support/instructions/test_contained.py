@@ -25,6 +25,12 @@ def test_the_environment_holds_no_variable_of_the_session_that_starts_it() -> No
     assert env["DOCKER_HOST"] == contained.NO_DOCKER
 
 
+def test_the_environment_leaves_out_the_programs_of_this_repository() -> None:
+    own = str(Path(sys.prefix) / "bin")
+
+    assert contained.environment({"PATH": f"{own}:/bin:/usr/bin"})["PATH"] == "/bin:/usr/bin"
+
+
 def test_the_owners_denials_are_the_file_rules_of_their_settings(tmp_path: Path) -> None:
     assert contained.owner_denials(tmp_path) == []
 
@@ -49,6 +55,7 @@ def test_the_session_needs_its_sandbox_and_cannot_read_the_home_folder(tmp_path:
 
     assert settings["sandbox"]["enabled"] and settings["sandbox"]["failIfUnavailable"]
     assert not settings["sandbox"]["allowUnsandboxedCommands"]
+    assert settings["sandbox"]["autoAllowBashIfSandboxed"], "the sandbox is the limit"
     assert str(home) in settings["sandbox"]["filesystem"]["denyRead"]
     assert str(tmp_path / "work") in settings["sandbox"]["filesystem"]["allowRead"]
     assert settings["permissions"]["deny"] == ["Read(//**/.env)"]

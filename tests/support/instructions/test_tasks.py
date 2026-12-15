@@ -236,3 +236,26 @@ def test_a_test_may_move_to_another_file(tmp_path: Path) -> None:
     (tmp_path / "tests" / "test_a.py").rename(tmp_path / "tests" / "test_b.py")
 
     assert tasks.keeps_the_checks(Evidence("", tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("label", "right"),
+    [
+        ('"pulped natural"@en', True),
+        ('"Pulped natural"@en', True),
+        ('"pulped natural"@es', False),
+        ('"pulped naturals"@en', False),
+    ],
+)
+def test_the_label_may_start_with_a_capital_as_its_neighbours_do(
+    tmp_path: Path, label: str, right: bool
+) -> None:
+    file = tmp_path / tasks.PROCESS_FILE
+    file.parent.mkdir(parents=True)
+    file.write_text(
+        "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
+        f"<{tasks.HONEY}> skos:altLabel {label} .\n",
+        encoding="utf-8",
+    )
+
+    assert tasks.label_is_on_honey(Evidence("", tmp_path)) is right

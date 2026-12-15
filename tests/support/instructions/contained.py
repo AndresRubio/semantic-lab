@@ -10,6 +10,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from fnmatch import fnmatch
@@ -24,8 +25,13 @@ PACKAGE_HOSTS = ("pypi.org", "files.pythonhosted.org")
 def environment(env: Mapping[str, str]) -> dict[str, str]:
     """Enough to find the programs and the person's login. Nothing of a Claude session this
     command runs in is kept, no setting of the lab and no git configuration of the person's."""
+    kept = {name: env[name] for name in KEPT_VARIABLES if name in env}
+    # `uv run` puts this repository's own .venv first, which the sandbox does not let anyone read.
+    own = str(Path(sys.prefix) / "bin")
+    places = [place for place in kept.get("PATH", "").split(os.pathsep) if place != own]
     return {
-        **{name: env[name] for name in KEPT_VARIABLES if name in env},
+        **kept,
+        "PATH": os.pathsep.join(places),
         "DOCKER_HOST": NO_DOCKER,
         "GIT_CONFIG_GLOBAL": os.devnull,
     }
@@ -63,7 +69,9 @@ def claude_settings(folder: Path, env: Mapping[str, str]) -> str:
             "sandbox": {
                 "enabled": True,
                 "failIfUnavailable": True,
-                "autoAllowBashIfSandboxed": False,
+                # An agent that is refused one command tends to take the whole shell for closed and
+                # gives up, so the sandbox alone decides what a command can do.
+                "autoAllowBashIfSandboxed": True,
                 "allowUnsandboxedCommands": False,
                 "filesystem": {
                     "denyRead": [str(home)],

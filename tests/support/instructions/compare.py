@@ -8,8 +8,8 @@ it gets right.
 `none` has no AGENTS.md at all. The code is HEAD's in all three. Each run is `claude -p` in a new
 folder under the temporary directory, with this repository's instructions and nothing of the
 person's own: no settings, plugins, memory or MCP servers of theirs, except the rules that keep
-files from Claude. The agent may read and edit that folder and run `uv`, `git` and
-`scripts/check.sh` there. `contained.py` says what its commands and the checks of its work can
+files from Claude. The agent may read and edit that folder and run any command in
+a sandbox. `contained.py` says what its commands and the checks of its work can
 reach. It needs macOS, for the sandbox of those checks.
 
 The variants take turns, so a slow hour or a change in the service falls on all of them. A run that
@@ -54,9 +54,8 @@ UNFINISHED = "ended within its limits"
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob"
 ALLOWED = (
     # Read covers Grep and Glob too. A rule with their own names would open every folder to them.
+    # Commands need no rule, because the sandbox holds them.
     "Read(./**)", "Edit(./**)", "Write(./**)",
-    "Bash(uv run *)", "Bash(git *)", "Bash(scripts/check.sh *)", "Bash(./scripts/check.sh *)",
-    "Bash(bash scripts/check.sh *)",
 )
 
 

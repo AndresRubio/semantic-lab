@@ -189,5 +189,4 @@ def test_nothing_starts_without_the_sandbox_that_scoring_needs(
 
 
 def test_no_rule_lets_a_tool_read_outside_the_workspace() -> None:
-    files = [rule for rule in compare.ALLOWED if not rule.startswith("Bash(")]
-    assert files and all(rule.endswith("(./**)") for rule in files)
+    assert compare.ALLOWED and all(rule.endswith("(./**)") for rule in compare.ALLOWED)
