@@ -56,15 +56,15 @@ def data(name: str, domain: str | None, range: str = STRING) -> Property:
 def entry(
     name: str, table: str, key: tuple[str, ...] = ("code",), when: Condition | None = None
 ) -> ClassEntry:
-    return ClassEntry(iri(name), table, key, when)
+    return ClassEntry(iri(name), table, key, when, None)
 
 
 def column(name: str, *columns: tuple[str, str]) -> PropertyEntry:
-    return PropertyEntry(iri(name), columns, None)
+    return PropertyEntry(iri(name), columns, None, None)
 
 
 def link(name: str, table: str, source: str, target: str) -> PropertyEntry:
-    return PropertyEntry(iri(name), (), Link(table, source, target))
+    return PropertyEntry(iri(name), (), Link(table, source, target), None)
 
 
 class World(NamedTuple):
@@ -451,3 +451,9 @@ def test_build_mapping_sorts_by_iri_and_refuses_a_term_twice() -> None:
         build_mapping([entry("A", "farm"), entry("A", "cooperative")], [])
     with pytest.raises(MappingError, match=iri("z")):
         build_mapping([], [column("z"), column("z", ("farm", "name"))])
+
+
+def test_a_condition_covers_its_concepts_and_everything_below(taxonomy: Taxonomy) -> None:
+    covered = Condition("category_key", ("category.blend",)).covers(taxonomy)
+    assert {"category.blend", "category.espresso-blend", "category.filter-blend"} <= covered
+    assert "category.decaf" not in covered

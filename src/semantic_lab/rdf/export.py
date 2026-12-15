@@ -73,9 +73,7 @@ def _holds(entry: ClassEntry, taxonomy: Taxonomy) -> Callable[[Any], bool]:
     condition = entry.when
     if condition is None:
         return lambda row: True
-    keys = set(condition.under)
-    for key in condition.under:
-        keys.update(c.key for c in taxonomy.descendants(key))
+    keys = condition.covers(taxonomy)
     column = attrgetter(condition.column)
     return lambda row: column(row) in keys
 

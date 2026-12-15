@@ -6,9 +6,13 @@ from semantic_lab.domain.errors import MappingError
 from semantic_lab.domain.mapping import (
     ClassEntry,
     Condition,
+    EndpointTarget,
     Link,
     Mapping,
+    NodeTarget,
     PropertyEntry,
+    PropertyTarget,
+    RelationshipTarget,
     problems,
 )
 from semantic_lab.domain.ontology import NAMESPACE as SL
@@ -16,8 +20,8 @@ from semantic_lab.domain.ontology import Ontology
 from semantic_lab.domain.taxonomy import Taxonomy
 from semantic_lab.rdf.mapping import load_mapping
 
-GOOD_CLASS = "sl:A:\n    postgres: {table: farm, key: [code]}\n"
-GOOD_PROPERTY = "sl:p:\n    postgres: {columns: [farm.name]}\n"
+GOOD_CLASS = "sl:A:\n    postgres: {table: farm, key: [code]}\n    neo4j: {label: A}\n"
+GOOD_PROPERTY = "sl:p:\n    postgres: {columns: [farm.name]}\n    neo4j: {property: p}\n"
 
 
 def document(classes: str = GOOD_CLASS, properties: str = GOOD_PROPERTY) -> str:
@@ -27,12 +31,12 @@ def document(classes: str = GOOD_CLASS, properties: str = GOOD_PROPERTY) -> str:
     return f"classes:\n{indent(classes)}properties:\n{indent(properties)}"
 
 
-def class_entry(postgres: str) -> str:
-    return f"sl:A:\n  postgres: {postgres}\n"
+def class_entry(postgres: str, neo4j: str = "{label: A}") -> str:
+    return f"sl:A:\n  postgres: {postgres}\n  neo4j: {neo4j}\n"
 
 
-def property_entry(postgres: str) -> str:
-    return f"sl:p:\n  postgres: {postgres}\n"
+def property_entry(postgres: str, neo4j: str = "{property: p}") -> str:
+    return f"sl:p:\n  postgres: {postgres}\n  neo4j: {neo4j}\n"
 
 
 REFUSALS = {
@@ -40,10 +44,12 @@ REFUSALS = {
     "top level is a list": ("- classes\n- properties\n", "top level"),
     "a term twice": (
         document(properties=GOOD_PROPERTY + GOOD_PROPERTY),
-        "the key 'sl:p' appears twice, on lines 5 and 7",
+        "the key 'sl:p' appears twice, on lines 6 and 9",
     ),
     "a key of an entry twice": (
-        document(classes="sl:A:\n  postgres: {table: farm, table: lot, key: [code]}\n"),
+        document(
+            classes="sl:A:\n  postgres: {table: farm, table: lot, key: [code]}\n  neo4j: none\n"
+        ),
         "the key 'table' appears twice, on line 3",
     ),
     "a section twice": (
@@ -58,11 +64,11 @@ REFUSALS = {
     ),
     "classes is a list": ("classes: [a]\nproperties: {}\n", "classes must be a mapping"),
     "class term without the prefix": (
-        document(classes="A:\n  postgres: {table: farm, key: [code]}\n"),
+        document(classes="A:\n  postgres: {table: farm, key: [code]}\n  neo4j: {label: A}\n"),
         "term 'A' does not start with sl:",
     ),
     "property term with another prefix": (
-        document(properties="ex:p:\n  postgres: {columns: [farm.name]}\n"),
+        document(properties="ex:p:\n  postgres: {columns: [farm.name]}\n  neo4j: none\n"),
         "term 'ex:p' does not start with sl:",
     ),
     "class entry without postgres": (document(classes="sl:A: {}\n"), "class sl:A has no postgres"),
@@ -71,7 +77,9 @@ REFUSALS = {
         "property sl:p has no postgres",
     ),
     "unknown key in a class entry": (
-        document(classes="sl:A:\n  postgres: {table: farm, key: [code]}\n  extra: 1\n"),
+        document(
+            classes="sl:A:\n  postgres: {table: farm, key: [code]}\n  neo4j: none\n  extra: 1\n"
+        ),
         "unknown key 'extra'",
     ),
     "unknown key in a class postgres": (
@@ -156,6 +164,64 @@ REFUSALS = {
         document(properties=property_entry("{link: {table: t, from: a}}")),
         "link has no to",
     ),
+    "class without a neo4j": (
+        document(classes="sl:A:\n  postgres: {table: farm, key: [code]}\n"),
+        "class sl:A has no neo4j",
+    ),
+    "property without a neo4j": (
+        document(properties="sl:p:\n  postgres: {columns: [farm.name]}\n"),
+        "property sl:p has no neo4j",
+    ),
+    "an empty neo4j": (
+        document(classes=class_entry("{table: farm, key: [code]}", "{}")),
+        "class sl:A: neo4j must have exactly one of",
+    ),
+    "two keys in a class target": (
+        document(classes=class_entry("{table: farm, key: [code]}", "{label: A, relationship: B}")),
+        "class sl:A: neo4j must have exactly one of",
+    ),
+    "two keys in a property target": (
+        document(
+            properties=property_entry("{columns: [farm.name]}", "{property: p, endpoint: end}")
+        ),
+        "property sl:p: neo4j must have exactly one of",
+    ),
+    "an unknown key in a neo4j": (
+        document(classes=class_entry("{table: farm, key: [code]}", "{node: A}")),
+        "class sl:A: neo4j has the unknown key 'node'",
+    ),
+    "an empty label": (
+        document(classes=class_entry("{table: farm, key: [code]}", '{label: ""}')),
+        "class sl:A: neo4j.label must be a non-empty string",
+    ),
+    "an empty property name": (
+        document(properties=property_entry("{columns: [farm.name]}", '{property: ""}')),
+        "property sl:p: neo4j.property must be a non-empty string",
+    ),
+    "an endpoint that is neither start nor end": (
+        document(properties=property_entry("{columns: [farm.name]}", "{endpoint: middle}")),
+        "property sl:p: neo4j.endpoint must be start or end",
+    ),
+    "a property target on a class": (
+        document(classes=class_entry("{table: farm, key: [code]}", "{property: A}")),
+        "class sl:A: neo4j has the unknown key 'property'",
+    ),
+    "a label on a property": (
+        document(properties=property_entry("{columns: [farm.name]}", "{label: p}")),
+        "property sl:p: neo4j has the unknown key 'label'",
+    ),
+    "an endpoint on a class": (
+        document(classes=class_entry("{table: farm, key: [code]}", "{endpoint: start}")),
+        "class sl:A: neo4j has the unknown key 'endpoint'",
+    ),
+    "a bare string that is not none": (
+        document(classes=class_entry("{table: farm, key: [code]}", "Lot")),
+        "class sl:A: neo4j must be none or a mapping",
+    ),
+    "a null neo4j": (
+        document(properties=property_entry("{columns: [farm.name]}", "~")),
+        "property sl:p: neo4j must be none or a mapping",
+    ),
 }
 
 
@@ -191,27 +257,36 @@ def test_a_good_file_loads_with_expanded_terms_sorted_by_iri(tmp_path: Path) -> 
             classes=(
                 "sl:B:\n  postgres:\n    table: product\n    key: [code]\n"
                 "    when: {column: category_key, under: [category.single-origin, category.decaf]}\n"
+                "  neo4j: {relationship: ROASTED_FROM}\n"
                 + GOOD_CLASS
             ),
             properties=(
                 "sl:q:\n  postgres: {link: {table: lot_farm, from: lot_code, to: farm_code}}\n"
+                "  neo4j: {relationship: Q}\n"
+                "sl:r:\n  postgres: {columns: [farm.altitude_m]}\n  neo4j: {endpoint: start}\n"
+                "sl:s:\n  postgres: {columns: [farm.code]}\n  neo4j: none\n"
                 + GOOD_PROPERTY
             ),
         )
     )
     assert load_mapping(file) == Mapping(
         classes=(
-            ClassEntry(SL + "A", "farm", ("code",), None),
+            ClassEntry(SL + "A", "farm", ("code",), None, NodeTarget("A")),
             ClassEntry(
                 SL + "B",
                 "product",
                 ("code",),
                 Condition("category_key", ("category.decaf", "category.single-origin")),
+                RelationshipTarget("ROASTED_FROM"),
             ),
         ),
         properties=(
-            PropertyEntry(SL + "p", (("farm", "name"),), None),
-            PropertyEntry(SL + "q", (), Link("lot_farm", "lot_code", "farm_code")),
+            PropertyEntry(SL + "p", (("farm", "name"),), None, PropertyTarget("p")),
+            PropertyEntry(
+                SL + "q", (), Link("lot_farm", "lot_code", "farm_code"), RelationshipTarget("Q")
+            ),
+            PropertyEntry(SL + "r", (("farm", "altitude_m"),), None, EndpointTarget("start")),
+            PropertyEntry(SL + "s", (("farm", "code"),), None, None),
         ),
     )
 
@@ -232,3 +307,21 @@ def test_the_two_conditional_classes(mapping: Mapping) -> None:
             "category_key", ("category.decaf", "category.single-origin")
         ),
     }
+
+
+def test_the_neo4j_targets_of_the_file(mapping: Mapping) -> None:
+    classes = {e.iri: e.neo4j for e in mapping.classes}
+    properties = {e.iri: e.neo4j for e in mapping.properties}
+    assert all(target is not None for target in classes.values())
+    assert [iri for iri, target in properties.items() if target is None] == [SL + "sells"]
+    assert classes[SL + "BatchComponent"] == RelationshipTarget("ROASTED_FROM")
+    assert classes[SL + "OrderLine"] == RelationshipTarget("CONTAINS")
+    assert classes[SL + "Blend"] == NodeTarget("Blend")
+    assert classes[SL + "Lot"] == NodeTarget("Lot")
+    assert properties[SL + "componentOf"] == EndpointTarget("start")
+    assert properties[SL + "lineOf"] == EndpointTarget("start")
+    assert properties[SL + "fromLot"] == EndpointTarget("end")
+    assert properties[SL + "fromBatch"] == EndpointTarget("end")
+    assert properties[SL + "share"] == PropertyTarget("share")
+    assert properties[SL + "code"] == PropertyTarget("code")
+    assert properties[SL + "producedBy"] == RelationshipTarget("PRODUCED_BY")

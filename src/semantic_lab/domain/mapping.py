@@ -3,7 +3,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from semantic_lab.domain.errors import MappingError, TaxonomyError
 from semantic_lab.domain.ontology import XSD_TYPES, Ontology, Property
@@ -12,9 +12,36 @@ from semantic_lab.domain.taxonomy import Taxonomy
 
 
 @dataclass(frozen=True)
+class NodeTarget:
+    label: str
+
+
+@dataclass(frozen=True)
+class RelationshipTarget:
+    type: str
+
+
+@dataclass(frozen=True)
+class PropertyTarget:
+    name: str
+
+
+@dataclass(frozen=True)
+class EndpointTarget:
+    end: Literal["start", "end"]
+
+
+@dataclass(frozen=True)
 class Condition:
     column: str
     under: tuple[str, ...]  # concept keys, sorted
+
+    def covers(self, taxonomy: Taxonomy) -> frozenset[str]:
+        """The concept keys the condition holds for: each key of `under` and everything below it."""
+        keys = set(self.under)
+        for key in self.under:
+            keys.update(c.key for c in taxonomy.descendants(key))
+        return frozenset(keys)
 
 
 @dataclass(frozen=True)
@@ -23,6 +50,7 @@ class ClassEntry:
     table: str
     key: tuple[str, ...]
     when: Condition | None
+    neo4j: NodeTarget | RelationshipTarget | None  # None is the file's `none`
 
 
 @dataclass(frozen=True)
@@ -37,6 +65,7 @@ class PropertyEntry:
     iri: str
     columns: tuple[tuple[str, str], ...]  # (table, column); empty when `link` is set
     link: Link | None
+    neo4j: RelationshipTarget | PropertyTarget | EndpointTarget | None  # None is `none`
 
 
 @dataclass(frozen=True)
