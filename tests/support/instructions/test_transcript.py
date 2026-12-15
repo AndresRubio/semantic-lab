@@ -24,6 +24,7 @@ RESULT = {
     "result": "Done.",
     "num_turns": 3,
     "total_cost_usd": 0.12,
+    "duration_ms": 61500,
 }
 
 
@@ -45,6 +46,7 @@ def test_the_answer_the_commands_and_the_figures_are_read() -> None:
     assert read.commands == ("ls", "uv run pytest")
     assert read.turns == 3
     assert read.cost_usd == 0.12
+    assert read.seconds == 61.5
     assert read.cli == "2.1.317"
     assert read.error is None
     assert read.lost is None
@@ -90,3 +92,12 @@ def test_a_run_stopped_by_its_budget_is_lost_and_no_error_of_the_service() -> No
 
 def test_a_line_that_is_no_json_is_skipped() -> None:
     assert transcript.parse("a warning\n" + stream(INIT, RESULT)).error is None
+
+
+def test_a_unicode_line_separator_does_not_cut_an_event_in_two() -> None:
+    events = json.dumps({**RESULT, "result": "one\u2028two\u0085three"}, ensure_ascii=False)
+
+    read = transcript.parse(stream(INIT) + events + "\n")
+
+    assert read.answer == "one\u2028two\u0085three"
+    assert read.error is None

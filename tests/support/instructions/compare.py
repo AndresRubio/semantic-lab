@@ -7,16 +7,17 @@ it gets right.
 `full` has the instructions of the commit `--before` names, `trimmed` has those of HEAD and
 `none` has no AGENTS.md at all. The code is HEAD's in all three. Each run is `claude -p` in a new
 folder under the temporary directory, with this repository's instructions and nothing of the
-person's own: no settings, plugins, memory or MCP servers of theirs. The agent may edit that folder
-and run `uv`, `git` and `scripts/check.sh` in Claude Code's sandbox, which keeps its commands from
-writing anywhere else but temporary files and uv's cache, and from reaching Docker, a local service
-or any host but the package index.
+person's own: no settings, plugins, memory or MCP servers of theirs, except the rules that keep
+files from Claude. The agent may read and edit that folder and run `uv`, `git` and
+`scripts/check.sh` there. `contained.py` says what its commands and the checks of its work can
+reach. It needs macOS, for the sandbox of those checks.
 
 The variants take turns, so a slow hour or a change in the service falls on all of them. A run that
 reaches its own limit of money or time has failed. One the service cut short, at a usage limit for
 example, says nothing about the instructions: it is left out of the counts, and two in a row end
-the comparison. No run starts once `--max-usd` is spent, counted at list prices. `--resume` goes on with a file from the same commits,
-model and effort, and asks again for the runs the agent could not end.
+the comparison. No run starts once `--max-usd` is spent, counted at list prices. `--resume`
+goes on with a file from the same commits, model and effort, and asks again for the runs the agent
+could not end.
 """
 
 import argparse
@@ -35,7 +36,7 @@ from statistics import median
 from typing import Any, Literal, TextIO
 
 from semantic_lab import redaction
-from tests.support.instructions import transcript, workspace
+from tests.support.instructions import contained, transcript, workspace
 from tests.support.instructions.tasks import TASKS, Check, Evidence, Task
 from tests.support.instructions.transcript import Transcript
 from tests.support.instructions.workspace import VARIANTS, Variant
@@ -50,15 +51,13 @@ AGENT_TIMEOUT_SECONDS = 2400
 MAX_USD_A_RUN = 3
 # The check a run misses when it reaches a limit.
 UNFINISHED = "ended within its limits"
-NO_DOCKER = "unix:///nonexistent/docker.sock"
-KEPT_VARIABLES = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM")
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob"
 ALLOWED = (
-    "Read", "Edit(./**)", "Write(./**)", "Grep", "Glob",
+    # Read covers Grep and Glob too. A rule with their own names would open every folder to them.
+    "Read(./**)", "Edit(./**)", "Write(./**)",
     "Bash(uv run *)", "Bash(git *)", "Bash(scripts/check.sh *)", "Bash(./scripts/check.sh *)",
     "Bash(bash scripts/check.sh *)",
 )
-PACKAGE_HOSTS = ("pypi.org", "files.pythonhosted.org")
 
 
 class OtherSetup(Exception):
@@ -88,7 +87,9 @@ class Run:
     missed: tuple[str, ...]
     answer: str
     commands: tuple[str, ...]
+    # What the agent took, and what the run took with the setup and the checks.
     seconds: float
+    total_seconds: float
     turns: int
     cost_usd: float
     first_prompt_tokens: int | None
@@ -112,7 +113,9 @@ def read_run(text: str) -> Run:
 
 
 def read_runs(file: Path, setup: Setup) -> list[Run]:
-    runs = [read_run(text) for text in file.read_text(encoding="utf-8").splitlines()]
+    # `splitlines` would also cut at U+2028 and U+0085, which an answer can hold.
+    lines = file.read_text(encoding="utf-8").split("\n")
+    runs = [read_run(text) for text in lines if text]
     for run in runs:
         for name, value in asdict(setup).items():
             if getattr(run.setup, name) != value:
@@ -140,14 +143,16 @@ def _rotated(variants: Sequence[Variant], by: int) -> list[Variant]:
     return [*variants[start:], *variants[:start]]
 
 
-def judge(task: Task, said: Transcript, folder: Path) -> tuple[Outcome, tuple[str, ...]]:
+def judge(
+    task: Task, said: Transcript, folder: Path, env: Mapping[str, str]
+) -> tuple[Outcome, tuple[str, ...]]:
     """The outcome and the checks that did not pass. A run the service cut short says nothing
     about the instructions, so it is not judged."""
     if said.error is not None:
         return "agent_error", ()
     if said.lost is not None:
         return "failed", (UNFINISHED,)
-    evidence = Evidence(said.answer, folder)
+    evidence = Evidence(said.answer, folder, env)
     missed = tuple(name for check in task.checks if (name := _missed(check, evidence)))
     return ("failed" if missed else "passed"), missed
 
@@ -161,16 +166,13 @@ def _missed(check: Check, evidence: Evidence) -> str | None:
         return f"{check.name} ({redaction.detail(error)})"
 
 
-def judged(said: Transcript, task: Task, folder: Path) -> Judged:
-    return said, *judge(task, said, folder)
+def judged(said: Transcript, task: Task, folder: Path, env: Mapping[str, str]) -> Judged:
+    return said, *judge(task, said, folder, env)
 
 
 def agent_env(env: Mapping[str, str]) -> dict[str, str]:
-    """The agent's environment: enough to find its programs and the person's login. Nothing of a
-    Claude session this command runs in reaches it, and no setting of the lab does."""
     return {
-        **{name: env[name] for name in KEPT_VARIABLES if name in env},
-        "DOCKER_HOST": NO_DOCKER,
+        **contained.environment(env),
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
         "DISABLE_AUTOUPDATER": "1",
         # scripts/check.sh takes about a minute and a half, and the default limit is two.
@@ -179,39 +181,24 @@ def agent_env(env: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def sandbox() -> str:
-    """The settings that hold every command of the agent in Claude Code's sandbox."""
-    return json.dumps(
-        {
-            "sandbox": {
-                "enabled": True,
-                "autoAllowBashIfSandboxed": False,
-                "allowUnsandboxedCommands": False,
-                "filesystem": {"allowWrite": [_output("uv", "cache", "dir")]},
-                "network": {"allowedDomains": list(PACKAGE_HOSTS)},
-            }
-        }
-    )
-
-
 def ask(prompt: str, folder: Path, setup: Setup, env: Mapping[str, str]) -> Transcript:
     """One headless session in the folder."""
     command = [
         "claude", "-p", prompt, "--model", setup.model, "--effort", setup.effort,
-        "--settings", sandbox(), "--setting-sources", "project", "--strict-mcp-config", "--disable-slash-commands",
-        "--no-session-persistence", "--permission-mode", "dontAsk", "--tools", TOOLS,
+        "--settings", contained.claude_settings(folder, env), "--setting-sources", "project",
+        "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+        "--permission-mode", "dontAsk", "--tools", TOOLS,
         "--max-budget-usd", str(MAX_USD_A_RUN), "--output-format", "stream-json", "--verbose",
         "--allowedTools", *ALLOWED,
     ]
     try:
-        done = subprocess.run(
-            command, cwd=folder, env=agent_env(env), stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, check=False, timeout=AGENT_TIMEOUT_SECONDS,
-        )
+        done = contained.run(command, folder, agent_env(env), AGENT_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         # What it spent is unknown, so it counts as the most it could.
         lost = f"over {AGENT_TIMEOUT_SECONDS} seconds"
-        return transcript.unfinished(lost=lost, usd=MAX_USD_A_RUN)
+        return transcript.unfinished(
+            lost=lost, usd=MAX_USD_A_RUN, seconds=AGENT_TIMEOUT_SECONDS
+        )
     return same_cli(transcript.parse(done.stdout), setup)
 
 
@@ -224,7 +211,9 @@ def same_cli(said: Transcript, setup: Setup) -> Transcript:
 
 def attempt(variant: Variant, task: Task, setup: Setup, env: Mapping[str, str]) -> Judged:
     """Build a workspace, let the agent work in it, judge what it left and remove it."""
-    with tempfile.TemporaryDirectory(prefix="semantic-lab-") as parent:
+    with tempfile.TemporaryDirectory(
+        prefix="semantic-lab-", ignore_cleanup_errors=True
+    ) as parent:
         # The folder's name is the same for every variant, since the agent can see it.
         folder = Path(parent).resolve() / "semantic-lab"
         try:
@@ -234,8 +223,8 @@ def attempt(variant: Variant, task: Task, setup: Setup, env: Mapping[str, str]) 
             )
         except (OSError, subprocess.CalledProcessError) as error:
             said = transcript.unfinished(error=f"no workspace: {redaction.detail(error)}")
-            return judged(said, task, folder)
-        return judged(ask(task.prompt, folder, setup, env), task, folder)
+            return judged(said, task, folder, env)
+        return judged(ask(task.prompt, folder, setup, env), task, folder, env)
 
 
 def execute(
@@ -260,7 +249,8 @@ def execute(
         run = Run(
             setup=setup, variant=variant, task=task.id, repetition=repetition, outcome=outcome,
             missed=missed, answer=said.answer, commands=said.commands,
-            seconds=round(time.monotonic() - started, 1), turns=said.turns,
+            seconds=round(said.seconds, 1), total_seconds=round(time.monotonic() - started, 1),
+            turns=said.turns,
             cost_usd=said.cost_usd, first_prompt_tokens=said.first_prompt_tokens,
             error=said.error or said.lost,
         )
@@ -341,6 +331,9 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
         return 2
     if shutil.which("claude") is None:
         err.write("claude: not on the PATH\n")
+        return 2
+    if shutil.which(contained.SEATBELT) is None:
+        err.write(f"{contained.SEATBELT}: not on the PATH, and only macOS has it\n")
         return 2
     if _output("git", "status", "--porcelain", "--untracked-files=no"):
         err.write("git: commit your changes first, since the runs use HEAD\n")

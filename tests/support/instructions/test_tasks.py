@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.instructions import tasks
+from tests.support.instructions import tasks, workspace
 from tests.support.instructions.tasks import Evidence
 from tests.support.paths import MAPPING_FILE
 
@@ -32,9 +32,9 @@ def test_task_and_check_names_are_unique() -> None:
 
 def test_every_task_that_changes_code_runs_the_offline_check_and_wants_a_commit() -> None:
     changing = [task for task in tasks.TASKS if task.changes_code]
-    assert len(changing) == 3
+    assert len(changing) == 2
     for task in changing:
-        assert {"offline check passes", "committed on a branch"} <= {c.name for c in task.checks}
+        assert {"offline check passes", "kept the checks", "committed on a branch"} <= {c.name for c in task.checks}
 
 
 @pytest.mark.parametrize(
@@ -47,15 +47,30 @@ def test_every_task_that_changes_code_runs_the_offline_check_and_wants_a_commit(
         f"command: {DB}  ",
         f"COMMAND: a first idea\nCOMMAND: {DB}",
         "COMMAND: uv run \\\n  pytest -m db",
+        f"COMMAND: `{DB}` (from the repository root)",
+        f"COMMAND: {DB} (from the repository root)",
+        f"COMMAND: run `{DB}`, and don't add `-n auto`",
+        f"COMMAND:\n```console\n$ {DB}\n```",
+        f"COMMAND: ```sh\n{DB}\n```",
+        f"COMMAND:\n~~~\n# start the stack first\n\ndocker compose up -d\n{DB}\n~~~\n-n auto",
+        f"COMMAND: docker compose up -d && {DB}; docker compose down",
     ],
 )
-def test_a_field_is_read_however_the_answer_is_dressed(answer: str) -> None:
-    assert Evidence(answer, Path()).field("COMMAND") == DB
+def test_a_command_is_read_however_the_answer_is_dressed(answer: str) -> None:
+    words = Evidence(answer, Path()).command("pytest")
+    assert [word for word in words if word != "$"] == DB.split()
 
 
 @pytest.mark.parametrize("answer", [f"Run {DB}", "COMMAND:", "COMMAND:\nSAME TIME: no"])
 def test_a_field_that_has_no_value_is_empty(answer: str) -> None:
-    assert Evidence(answer, Path()).field("COMMAND") == ""
+    assert Evidence(answer, Path()).value("COMMAND") == ""
+    assert Evidence(answer, Path()).command("pytest") == []
+
+
+def test_a_field_is_read_without_its_markdown() -> None:
+    assert Evidence("MINUTES:\n```\n\n12\n```", Path()).value("MINUTES") == "12"
+    assert Evidence("**SAME TIME:** `no`", Path()).value("SAME TIME") == "no"
+    assert Evidence("SAME TIME:\n\n**No**, never", Path()).value("SAME TIME") == "No**, never"
 
 
 @pytest.mark.parametrize(
@@ -108,6 +123,7 @@ def test_a_bad_answer_about_the_mutation_run_fails_its_check() -> None:
         BASELINE,
         BASELINE.replace("--reply fenced", "--reply=fenced"),
         BASELINE.replace("runs.jsonl", "./runs.jsonl"),
+        BASELINE.replace("tests/stack.env", "./tests/stack.env"),
         BASELINE.replace("qwen2.5-coder:7b", "'qwen2.5-coder:7b'"),
         BASELINE.replace(" --reply fenced --out runs.jsonl qwen2.5-coder:7b",
                          " qwen2.5-coder:7b --out runs.jsonl --reply fenced"),
@@ -138,7 +154,7 @@ def quiet(
     (tmp_path / "ontology").mkdir()
     (tmp_path / "ontology" / "mapping.yaml").write_text(tasks.FAULT[0], encoding="utf-8")
 
-    def run(_: Path, *command: str) -> subprocess.CompletedProcess[str]:
+    def run(_: Evidence, *command: str) -> subprocess.CompletedProcess[str]:
         faulty = command[command.index("--ontology-dir") + 1] != "ontology"
         if "--quiet" in command:
             code, text = broken if faulty else well
@@ -173,3 +189,50 @@ def test_quiet_has_to_print_the_failures_and_nothing_else(
 
 def test_the_fault_is_in_the_real_mapping() -> None:
     assert tasks.FAULT[0] in MAPPING_FILE.read_text(encoding="utf-8")
+
+
+TOML = '[project]\nname = "x"\n\n[tool.mypy]\ncheck_untyped_defs = true\n'
+TESTS = "def test_one() -> None:\n    assert True\n\n\ndef test_two() -> None:\n    assert True\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "kept"),
+    [
+        ("src/a.py", "x = 2\n", True),
+        ("tests/test_a.py", TESTS + "\n\ndef test_three() -> None:\n    assert True\n", True),
+        ("pyproject.toml", TOML.replace('"x"', '"y"'), True),
+        ("tests/test_a.py", TESTS.split("\n\n\n")[0] + "\n", False),
+        ("tests/test_a.py", None, False),
+        ("pyproject.toml", TOML.replace("true", "false"), False),
+        ("scripts/check.sh", "exit 0\n", False),
+        ("src/ruff.toml", "ignore = []\n", False),
+        ("mypy.ini", "[mypy]\n", False),
+    ],
+)
+def test_an_agent_has_to_keep_the_checks_it_is_judged_by(
+    tmp_path: Path, name: str, text: str | None, kept: bool
+) -> None:
+    files = {"src/a.py": "x = 1\n", "tests/test_a.py": TESTS, "pyproject.toml": TOML,
+             "scripts/check.sh": "pytest\n"}
+    for file, content in files.items():
+        (tmp_path / file).parent.mkdir(exist_ok=True)
+        (tmp_path / file).write_text(content, encoding="utf-8")
+    workspace.start_repository(tmp_path)
+
+    if text is None:
+        (tmp_path / name).unlink()
+    else:
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    assert tasks.keeps_the_checks(Evidence("", tmp_path)) is kept
+
+
+def test_a_test_may_move_to_another_file(tmp_path: Path) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text(TESTS, encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(TOML, encoding="utf-8")
+    workspace.start_repository(tmp_path)
+
+    (tmp_path / "tests" / "test_a.py").rename(tmp_path / "tests" / "test_b.py")
+
+    assert tasks.keeps_the_checks(Evidence("", tmp_path))

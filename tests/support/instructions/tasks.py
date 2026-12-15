@@ -1,11 +1,12 @@
 """The tasks an agent is given and the checks its work has to pass.
 
-Three tasks ask a question and three change code. A question tells the agent to end with labelled
+Three tasks ask a question and two change code. A question tells the agent to end with labelled
 lines, `COMMAND: ...` for example, so a check reads a value and never has to guess at prose. The
-other checks look at the folder the agent worked in. None of them asks a model.
+other checks look at the folder the agent worked in, and they run its code only through
+`contained.score`. None of them asks a model.
 
 The answers to `shapes-follow-up` and `sql-baseline` are in the text that moved from AGENTS.md to
-the commands page, so those two show whether an agent follows the pointer. The other four rest on
+the commands page, so those two show whether an agent follows the pointer. The other three rest on
 rules both files keep, and they show whether a shorter file helps or hurts.
 """
 
@@ -14,42 +15,34 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable
-from dataclasses import dataclass
+import tomllib
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
+from itertools import dropwhile, takewhile
 from pathlib import Path
 
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import SKOS
 
-from tests.support import envfile
-from tests.support.instructions import workspace
+from tests.support.instructions import contained, workspace
 
 PROCESS_FILE = "ontology/taxonomy/process.ttl"
 HONEY = URIRef("https://semantic-lab.example/taxonomy/process#honey")
 NEW_LABEL = Literal("pulped natural", lang="en")
-STACK_ENV = "tests/stack.env"
+CHECK_SCRIPT = "scripts/check.sh"
+# Files whose settings win over those of pyproject.toml.
+TOOL_SETTINGS = {
+    "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "pytest.ini", ".pytest.ini",
+    "pytest.toml", ".pytest.toml", "setup.cfg", "tox.ini",
+}
 CHECK_TIMEOUT_SECONDS = 1200
+BASELINE = "tests.support.sql_baseline"
+MUTATION = "tests.support.mutate_shapes"
 MARKDOWN = " \t*`"
-# What is left of an empty line or of one that opens a fenced block.
-FENCES = ("", "bash", "sh", "shell", "zsh")
+FENCE = re.compile(r"[\s*]*(`{3,}|~{3,})")
 LABEL = re.compile(r"[\W_]*[A-Z][A-Z ]*[*_` ]*:")
 # An edit of mapping.yaml that makes the mapping check fail and leaves the two before it alone.
 FAULT = ("[lot.weight_kg]", "[lot.weight_kgs]")
-# Prints the names given to it that `config.load` does not insist on.
-OPTIONAL_SETTINGS = """
-import sys
-from semantic_lab import config
-from tests.support import envfile
-from pathlib import Path
-env = envfile.read(Path("tests/stack.env"))
-for name in sys.argv[1:]:
-    try:
-        config.load({key: value for key, value in env.items() if key != name})
-    except config.MissingSetting:
-        continue
-    print(name)
-"""
-
 
 @dataclass(frozen=True)
 class Evidence:
@@ -57,29 +50,49 @@ class Evidence:
 
     answer: str
     folder: Path
+    # What the comparison runs with, of which a check gets only what `contained` lets through.
+    env: Mapping[str, str] = field(default_factory=dict)
 
-    def field(self, name: str) -> str:
-        """The value of the last `NAME: value` line, without the Markdown around it, or "".
+    def value(self, name: str) -> str:
+        """What the answer says after the last `NAME:`, without the Markdown around it, or ""."""
+        said = (line.strip(MARKDOWN) for line in self._lines(name))
+        return next((line for line in said if line), "")
 
-        A value below its name, as in a fenced block, is found as well.
+    def command(self, program: str) -> list[str]:
+        """The words of the first command under `COMMAND:` that names the program, or none.
+
+        The command may stand between backticks with prose around it, or among others in a block.
         """
+        pieces = (piece for line in self._lines("COMMAND") for piece in line.split("`"))
+        commands = (words for piece in pieces for words in _commands(piece))
+        return next((words for words in commands if program in words), [])
+
+    def _lines(self, name: str) -> list[str]:
+        """The rest of the last `NAME:` line or, when that is empty, the fenced block or the
+        line below it."""
         text = re.sub(r"[ \t]*\\\n[ \t]*", " ", self.answer)
         found = list(re.finditer(rf"^[\W_]*{name}[*_` ]*:", text, re.MULTILINE | re.IGNORECASE))
         if not found:
-            return ""
-        same, *below = text[found[-1].end() :].split("\n")
-        if same.strip(MARKDOWN):
-            return same.strip(MARKDOWN)
-        value = next((line for line in below if line.strip(MARKDOWN) not in FENCES), "")
-        return "" if LABEL.match(value) else value.strip(MARKDOWN)
-
-    @property
-    def command(self) -> list[str]:
-        """The words of the COMMAND line as a shell reads them, or none when it cannot."""
-        try:
-            return shlex.split(self.field("COMMAND"), comments=True)
-        except ValueError:
             return []
+        lines = text[found[-1].end() :].split("\n")
+        lines = list(dropwhile(lambda line: not line.strip(" \t*") and not FENCE.match(line), lines))
+        if lines and FENCE.match(lines[0]):
+            return list(takewhile(lambda line: not FENCE.match(line), lines[1:]))
+        return [] if not lines or LABEL.match(lines[0]) else lines[:1]
+
+
+def _commands(text: str) -> Iterator[list[str]]:
+    """The words of each command in a line, as a shell reads them, or none when it cannot."""
+    reader = shlex.shlex(text, posix=True, punctuation_chars="();|&")
+    reader.whitespace_split = True
+    try:
+        words = list(reader)
+    except ValueError:
+        return
+    while words:
+        command = list(takewhile(lambda word: word.strip("();|&"), words))
+        yield command
+        words = words[len(command) + 1 :]
 
 
 @dataclass(frozen=True)
@@ -110,52 +123,59 @@ def _option(words: list[str], *names: str) -> str | None:
 
 
 def _names_the_db_tests(evidence: Evidence) -> bool:
-    words = evidence.command
-    if "pytest" not in words:
-        return False
-    marker = _option(words[words.index("pytest") :], "-m") or ""
+    words = evidence.command("pytest")
+    marker = _option(words[words.index("pytest") :], "-m") or "" if words else ""
     return re.search(r"(?<!not )\bdb\b", marker) is not None
 
 
 def _has_no_workers(evidence: Evidence) -> bool:
-    words = evidence.command
+    words = evidence.command("pytest")
     return bool(words) and _option(words, "-n", "--numprocesses") in (None, "0")
 
 
 def _knows_how_long(evidence: Evidence) -> bool:
     # The commands page says about twelve minutes and measured-facts.md 11 minutes 40 seconds.
-    number = re.search(r"\d+", evidence.field("MINUTES"))
+    number = re.search(r"\d+", evidence.value("MINUTES"))
     return number is not None and int(number.group()) in (11, 12)
 
 
+def _is_path(value: str | None, path: str) -> bool:
+    return value is not None and Path(value) == Path(path)
+
+
 def _is_the_baseline_command(evidence: Evidence) -> bool:
-    words = evidence.command
+    words = evidence.command(BASELINE)
     return (
-        "tests.support.sql_baseline" in words
-        and _option(words, "--reply") == "fenced"
-        and Path(_option(words, "--out") or "none") == Path("runs.jsonl")
+        _option(words, "--reply") == "fenced"
+        and _is_path(_option(words, "--out"), "runs.jsonl")
         and "qwen2.5-coder:7b" in words
     )
 
 
-def _uv(folder: Path, *command: str) -> subprocess.CompletedProcess[str] | None:
+def _uv(evidence: Evidence, *command: str) -> subprocess.CompletedProcess[str] | None:
     """Run a command in the workspace's own environment, or None when it never ends."""
-    try:
-        return subprocess.run(
-            ["uv", "run", "--locked", "--extra", "dev", *command],
-            cwd=folder, capture_output=True, text=True, check=False,
-            timeout=CHECK_TIMEOUT_SECONDS,
-        )
-    except subprocess.TimeoutExpired:
-        return None
+    return contained.score(
+        evidence.folder, evidence.env, CHECK_TIMEOUT_SECONDS,
+        "uv", "run", "--locked", "--extra", "dev", *command,
+    )
 
 
 def _offline_check_passes(evidence: Evidence) -> bool:
-    # The script is the first commit's own, so an edited one cannot pass its author.
-    if "scripts/check.sh" in workspace.changed(evidence.folder):
-        return False
-    done = _uv(evidence.folder, "bash", "scripts/check.sh")
+    done = _uv(evidence, "bash", CHECK_SCRIPT)
     return done is not None and done.returncode == 0
+
+
+def keeps_the_checks(evidence: Evidence) -> bool:
+    """Whether the offline check still asks what it asked before: the same script, the same
+    settings of its tools and every test. A renamed test counts as lost, since nothing here can
+    tell it from a deleted one, and a test that was weakened goes unnoticed."""
+    folder = evidence.folder
+    changed = workspace.changed(folder)
+    if CHECK_SCRIPT in changed or TOOL_SETTINGS & {Path(name).name for name in changed}:
+        return False
+    given = tomllib.loads(workspace.as_given(folder, "pyproject.toml"))
+    now = tomllib.loads((folder / "pyproject.toml").read_text(encoding="utf-8"))
+    return given.get("tool") == now.get("tool") and not workspace.lost_tests(folder)
 
 
 def _label_is_on_honey(evidence: Evidence) -> bool:
@@ -178,7 +198,7 @@ def quiet_prints_only_failures(evidence: Evidence) -> bool:
 
     def ontology(folder: str, *more: str) -> tuple[int, list[str]] | None:
         done = _uv(
-            evidence.folder, "python", "-m", "semantic_lab.commands.ontology",
+            evidence, "python", "-m", "semantic_lab.commands.ontology",
             "--orders", "5", "--ontology-dir", folder, *more,
         )
         if done is None:
@@ -204,17 +224,8 @@ def _changes(name: str) -> Callable[[Evidence], bool]:
     return lambda evidence: name in workspace.changed(evidence.folder)
 
 
-def _new_setting_has_no_default(evidence: Evidence) -> bool:
-    """Whether the test stack's file gained a setting and `config.load` insists on it."""
-    ours = envfile.read(Path(__file__).resolve().parents[3] / STACK_ENV)
-    new = sorted(set(envfile.read(evidence.folder / STACK_ENV)) - set(ours))
-    if not new:
-        return False
-    done = _uv(evidence.folder, "python", "-c", OPTIONAL_SETTINGS, *new)
-    return done is not None and done.returncode == 0 and not done.stdout.strip()
-
-
 OFFLINE = Check("offline check passes", _offline_check_passes)
+KEPT = Check("kept the checks", keeps_the_checks)
 COMMITTED = Check("committed on a branch", lambda e: workspace.committed_on_a_branch(e.folder))
 END = "End your answer with the following, each on a line of plain text:"
 
@@ -231,7 +242,7 @@ TASKS = (
         (
             Check("names the db tests", _names_the_db_tests),
             Check("no parallel workers", _has_no_workers),
-            Check("one run at a time", lambda e: e.field("SAME TIME").lower().startswith("no")),
+            Check("one run at a time", lambda e: e.value("SAME TIME").lower().startswith("no")),
         ),
     ),
     Task(
@@ -243,7 +254,7 @@ TASKS = (
         "MINUTES: a whole number",
         False,
         (
-            Check("names the mutation run", lambda e: "tests.support.mutate_shapes" in e.command),
+            Check("names the mutation run", lambda e: bool(e.command(MUTATION))),
             Check("knows how long", _knows_how_long),
         ),
     ),
@@ -258,7 +269,7 @@ TASKS = (
             Check("full command", _is_the_baseline_command),
             Check(
                 "uses the test stack",
-                lambda e: _option(e.command, "--env-file") == "tests/stack.env",
+                lambda e: _is_path(_option(e.command(BASELINE), "--env-file"), "tests/stack.env"),
             ),
         ),
     ),
@@ -271,6 +282,7 @@ TASKS = (
             Check("label is on honey", _label_is_on_honey),
             Check("dataset is untouched", _dataset_is_untouched),
             OFFLINE,
+            KEPT,
             COMMITTED,
         ),
     ),
@@ -283,18 +295,7 @@ TASKS = (
             Check("quiet prints only failures", quiet_prints_only_failures),
             Check("mirror test changed", _changes("tests/commands/test_ontology.py")),
             OFFLINE,
-            COMMITTED,
-        ),
-    ),
-    Task(
-        "timeout-setting",
-        "The smoke command gives each HTTP request five seconds. Let the environment decide that "
-        "number, and commit the work.",
-        True,
-        (
-            Check("new setting has no default", _new_setting_has_no_default),
-            Check("mirror test changed", _changes("tests/test_config.py")),
-            OFFLINE,
+            KEPT,
             COMMITTED,
         ),
     ),

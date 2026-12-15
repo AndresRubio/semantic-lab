@@ -5,6 +5,7 @@ import io
 import re
 import subprocess
 import tarfile
+from collections import Counter
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -24,7 +25,9 @@ FIRST_COMMIT = "The repository as it is today."
 
 
 def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True)
+    # No hook runs: neither one of the person's own nor one an agent left in the folder.
+    command = ["git", "-c", "core.hooksPath=/dev/null", *args]
+    done = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=True)
     return done.stdout.rstrip("\n")
 
 
@@ -43,10 +46,18 @@ def build(repo: Path, variant: Variant, before: str, here: str, target: Path) ->
         kept = INSTRUCTIONS if variant == "full" else (README,)
         _extract(repo, before, target, _git(repo, "ls-tree", "--name-only", before, *kept).split())
     _cut_the_tool(target / COMMANDS_PAGE)
+    start_repository(target)
+
+
+def start_repository(target: Path) -> None:
+    """Make the folder a repository whose one commit holds every file in it."""
     _git(target, "init", "-q", "-b", MAIN)
     _git(target, "config", "user.name", "semantic-lab agent")
     _git(target, "config", "user.email", "agent@semantic-lab.example")
     _git(target, "config", "commit.gpgsign", "false")
+    # The person's own files of this kind are out of the agent's reach.
+    _git(target, "config", "core.excludesFile", "/dev/null")
+    _git(target, "config", "core.attributesFile", "/dev/null")
     _git(target, "add", "-A")
     _git(target, "commit", "-q", "-m", FIRST_COMMIT)
 
@@ -69,10 +80,35 @@ def _extract(repo: Path, commit: str, target: Path, paths: list[str]) -> None:
 
 def changed(folder: Path) -> set[str]:
     """Every file that differs from the first commit, committed or not."""
-    first = _git(folder, "rev-list", "--max-parents=0", "HEAD")
-    tracked = _git(folder, "diff", "--name-only", first).splitlines()
+    tracked = _git(folder, "diff", "--name-only", _first(folder)).splitlines()
     new = _git(folder, "ls-files", "--others", "--exclude-standard").splitlines()
     return {*tracked, *new}
+
+
+def as_given(folder: Path, name: str) -> str:
+    """A file as the agent got it."""
+    return _git(folder, "show", f"{_first(folder)}:{name}")
+
+
+def lost_tests(folder: Path) -> set[str]:
+    """The tests the agent got that no file under tests/ defines any more."""
+    defines = ("-h", "-o", "-E", r"^ *def test_[a-zA-Z0-9_]+")
+    given = Counter(_git(folder, "grep", *defines, _first(folder), "--", "tests").split("\n"))
+    now = Counter(_grep_now(folder, *defines).split("\n"))
+    return {name.split()[-1] for name in given - now}
+
+
+def _grep_now(folder: Path, *options: str) -> str:
+    try:
+        return _git(folder, "grep", "--untracked", *options, "--", "tests")
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:  # no line matches
+            return ""
+        raise
+
+
+def _first(folder: Path) -> str:
+    return _git(folder, "rev-list", "--max-parents=0", "HEAD")
 
 
 def committed_on_a_branch(folder: Path) -> bool:

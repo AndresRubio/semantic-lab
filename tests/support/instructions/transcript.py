@@ -17,15 +17,19 @@ class Transcript:
     # The size of the first request, where the instructions weigh on every later one.
     first_prompt_tokens: int | None
     cli: str | None
+    # How long the session took, by the CLI's own clock.
+    seconds: float
     # Why the service or the CLI cut the session short, or None when neither did.
     error: str | None
     # The limit of this tool that ended the session, or None when none did.
     lost: str | None
 
 
-def unfinished(*, error: str | None = None, lost: str | None = None, usd: float = 0) -> Transcript:
+def unfinished(
+    *, error: str | None = None, lost: str | None = None, usd: float = 0, seconds: float = 0
+) -> Transcript:
     """The transcript of a session that left none."""
-    return Transcript("", (), 0, usd, None, None, error, lost)
+    return Transcript("", (), 0, usd, None, None, seconds, error, lost)
 
 
 def parse(text: str) -> Transcript:
@@ -44,13 +48,15 @@ def parse(text: str) -> Transcript:
         cost_usd=float((result or {}).get("total_cost_usd", 0.0)),
         first_prompt_tokens=_prompt_tokens(messages[0]) if messages else None,
         cli=next((e["claude_code_version"] for e in events if "claude_code_version" in e), None),
+        seconds=(result or {}).get("duration_ms", 0) / 1000,
         error=None if _lost(result) else _error(result),
         lost=_lost(result),
     )
 
 
 def _events(text: str) -> Iterator[dict[str, Any]]:
-    for line in text.splitlines():
+    # `splitlines` would also cut at U+2028 and U+0085, which JSON leaves as they are.
+    for line in text.split("\n"):
         try:
             event = json.loads(line)
         except ValueError:
