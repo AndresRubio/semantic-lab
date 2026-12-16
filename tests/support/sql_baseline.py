@@ -32,7 +32,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import date
 from decimal import Decimal
@@ -364,14 +364,16 @@ def summary(runs: Sequence[Run], full: int) -> list[str]:
 def new_file(path: Path) -> Iterator[TextIO]:
     """A file that did not exist, open for writing. "x" refuses one that exists, so a second
     run never adds its lines to a first. A file nothing was written to is removed again, so a
-    run that asked no model leaves nothing in the way of the next one."""
+    run that asked no model leaves nothing in the way of the next one. A file that was taken
+    away during the run is no file to remove, and the error of the run is the one that shows."""
     file = path.open("x", encoding="utf-8")
     try:
         yield file
     finally:
         file.close()
-        if path.stat().st_size == 0:
-            path.unlink()
+        with suppress(FileNotFoundError):
+            if path.stat().st_size == 0:
+                path.unlink()
 
 
 def ask_models(

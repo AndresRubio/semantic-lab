@@ -731,6 +731,19 @@ def test_a_new_file_refuses_a_path_that_exists_and_leaves_what_is_there(tmp_path
     assert out_file.exists()
 
 
+def test_a_new_file_taken_away_during_the_run_does_not_hide_the_error_of_the_run(
+    tmp_path: Path,
+) -> None:
+    out_file = tmp_path / "runs.jsonl"
+
+    with pytest.raises(RuntimeError, match="the first"):
+        with sql_baseline.new_file(out_file):
+            out_file.unlink()
+            raise RuntimeError("the first")
+
+    assert not out_file.exists()
+
+
 def test_a_model_named_twice_exits_2_before_any_connection(
     directory: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
