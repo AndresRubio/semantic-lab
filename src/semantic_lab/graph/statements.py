@@ -1,8 +1,10 @@
 """The graph schema and the dataset as Cypher statements, the constraints and the counts a load must hold.
 
-Pure: no connection is opened here. A label, a relationship type, a property name and a column name
-reach a statement's text by formatting, and only the names of the `GraphSchema` do, which
-`domain.graph` has checked. Every value of a row goes in as a parameter.
+Pure: no connection is opened here. Cypher takes no parameter for a label, a relationship type or
+a property name, and a statement names the column of each reference and endpoint, so these four
+reach its text by formatting. Only names of the `GraphSchema` do, and `domain.graph.problems` has
+matched each label, type and property name against its pattern and each column against the row
+type of its table. Every value of a row goes in as a parameter.
 """
 
 from collections import Counter

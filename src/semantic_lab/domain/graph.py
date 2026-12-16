@@ -1,7 +1,8 @@
 """The graph schema: the nodes and relationships the mapping's Neo4j targets describe.
 
 A label, a relationship type and a property name reach Cypher by string formatting, because
-Cypher takes no parameter there. `problems` is what keeps any other name out of a statement.
+Cypher takes no parameter there, and a statement also names the column of a reference or an
+endpoint. `problems` is what keeps any other name out of a statement.
 """
 
 import re
@@ -21,6 +22,7 @@ from semantic_lab.domain.mapping import (
     RelationshipTarget,
 )
 from semantic_lab.domain.ontology import CONCEPT, Ontology, Property
+from semantic_lab.domain.records import columns
 
 CONCEPT_LABEL = "Concept"
 CONCEPT_KEY = "key"
@@ -31,6 +33,7 @@ _LABEL = re.compile(r"[A-Z][A-Za-z0-9]*")
 _TYPE = re.compile(r"[A-Z][A-Z0-9_]*")
 _PROPERTY = re.compile(r"[a-z][A-Za-z0-9]*")
 _TABLE_ORDER = {table: position for position, table in enumerate(ALL_TABLES)}
+ROW_PROPERTIES = "properties"  # the key a node's row keeps for its properties
 
 Target = NodeTarget | RelationshipTarget | PropertyTarget | EndpointTarget | None
 
@@ -343,11 +346,28 @@ class _Plan:
             tuple(extra),
         )
 
+    def column_is_bad(self, iri: str, table: str, column: str, reserved: str | None = None) -> bool:
+        """Whether a column that a statement will name is no column of its table's row type, or
+        is the `reserved` key of the row. The fault is added to the lines."""
+        try:
+            held = columns(table)
+        except KeyError:
+            held = ()
+        if column not in held:
+            self.lines.append(f"property {iri}: {column!r} is no column of the table {table!r}")
+        elif column == reserved:
+            self.lines.append(
+                f"property {iri}: the column {column!r} of {table!r} would overwrite the row's own key"
+            )
+        else:
+            return False
+        return True
+
     def _reference(
         self, prop: PropertyEntry, term: Property, target: RelationshipTarget, table: str, column: str
     ) -> Reference | None:
         far = self.far(prop.iri, "range", term.range)
-        if far is None:
+        if far is None or self.column_is_bad(prop.iri, table, column, ROW_PROPERTIES):
             return None
         if far.table is not None and _TABLE_ORDER.get(far.table, 0) > _TABLE_ORDER.get(table, 0):
             self.lines.append(
@@ -385,7 +405,7 @@ class _Plan:
                 continue
             prop, term, column = holders[0]
             far = self.far(prop.iri, "range", term.range)
-            if far is not None:
+            if far is not None and not self.column_is_bad(prop.iri, entry.table, column):
                 found[end] = Endpoint(far.label, far.key, column)
         if len(found) < len(ends):
             return None
@@ -406,6 +426,12 @@ class _Plan:
         start = None if term.domain is None else self.far(prop.iri, "domain", term.domain)
         end = self.far(prop.iri, "range", term.range)
         if start is None or end is None:
+            return None
+        faults = [
+            self.column_is_bad(prop.iri, link.table, link.source),
+            self.column_is_bad(prop.iri, link.table, link.target),
+        ]
+        if any(faults):
             return None
         return RelationshipType(
             prop.neo4j.type,

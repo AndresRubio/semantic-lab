@@ -3,6 +3,7 @@ from collections.abc import Callable
 
 import pytest
 
+from semantic_lab.domain import graph
 from semantic_lab.domain.errors import MappingError
 from semantic_lab.domain.graph import (
     BROADER,
@@ -192,6 +193,39 @@ def target(name: str, new: RelationshipTarget | PropertyTarget | EndpointTarget 
     return edit
 
 
+def column_of(name: str, column: str) -> Edit:
+    """Replace the column of a property, found by its local name. The property has one column."""
+
+    def edit(mapping: Mapping, ontology: Ontology) -> tuple[Mapping, Ontology]:
+        properties = tuple(
+            dataclasses.replace(e, columns=((e.columns[0][0], column),)) if e.iri == term(name) else e
+            for e in mapping.properties
+        )
+        return dataclasses.replace(mapping, properties=properties), ontology
+
+    return edit
+
+
+def link_column(name: str, *, source: str | None = None, target: str | None = None) -> Edit:
+    """Replace the source or the target column of a link property, found by its local name."""
+
+    def edit(mapping: Mapping, ontology: Ontology) -> tuple[Mapping, Ontology]:
+        properties = tuple(
+            dataclasses.replace(
+                e,
+                link=dataclasses.replace(
+                    e.link, source=source or e.link.source, target=target or e.link.target
+                ),
+            )
+            if e.iri == term(name) and e.link is not None
+            else e
+            for e in mapping.properties
+        )
+        return dataclasses.replace(mapping, properties=properties), ontology
+
+    return edit
+
+
 def ontology_property(name: str, *, domain: str | None = None, range: str | None = None) -> Edit:
     """Replace the domain or the range of an ontology property, to a class's local name."""
 
@@ -217,6 +251,8 @@ def both(first: Edit, second: Edit) -> Edit:
 
     return edit
 
+
+HOSTILE_COLUMN = "x}) DETACH DELETE (n"
 
 FAULTS: dict[str, tuple[Edit, tuple[str, ...]]] = {
     "a label that closes a Cypher pattern": (
@@ -298,6 +334,26 @@ FAULTS: dict[str, tuple[Edit, tuple[str, ...]]] = {
         ),
         ("Farm", "harvestedFrom"),
     ),
+    "a reference whose column closes a Cypher pattern": (
+        column_of("category", HOSTILE_COLUMN),
+        ("category", HOSTILE_COLUMN),
+    ),
+    "a reference whose column is no column of its table": (
+        column_of("category", "category"),
+        ("category", "'category'"),
+    ),
+    "an endpoint of a projected class whose column closes a Cypher pattern": (
+        column_of("fromBatch", HOSTILE_COLUMN),
+        ("fromBatch", HOSTILE_COLUMN),
+    ),
+    "the start of a link whose column closes a Cypher pattern": (
+        link_column("harvestedFrom", source=HOSTILE_COLUMN),
+        ("harvestedFrom", HOSTILE_COLUMN),
+    ),
+    "the end of a link whose column closes a Cypher pattern": (
+        link_column("flavourNote", target=HOSTILE_COLUMN),
+        ("flavourNote", HOSTILE_COLUMN),
+    ),
     "a reference to a table that is loaded later": (
         ontology_property("memberOf", range="Shipment"),
         ("memberOf", "Shipment"),
@@ -323,6 +379,35 @@ def test_a_target_that_is_no_plain_name_never_reaches_a_line_unquoted(
     broken, _ = class_target("Lot", NodeTarget("Lot`) DETACH DELETE (n"))(mapping, ontology)
     (line,) = problems(broken, ontology)
     assert "'Lot`) DETACH DELETE (n'" in line
+
+
+def test_a_column_that_is_no_column_never_reaches_a_line_unquoted(
+    mapping: Mapping, ontology: Ontology
+) -> None:
+    broken, _ = column_of("category", HOSTILE_COLUMN)(mapping, ontology)
+    (line,) = problems(broken, ontology)
+    assert repr(HOSTILE_COLUMN) in line
+
+
+def test_graph_schema_refuses_a_hostile_column_and_builds_no_node_from_it(
+    mapping: Mapping, ontology: Ontology
+) -> None:
+    broken, _ = column_of("category", HOSTILE_COLUMN)(mapping, ontology)
+    with pytest.raises(MappingError, match="is no column of the table 'product'"):
+        graph_schema(broken, ontology)
+
+
+def test_a_column_named_properties_is_refused_for_a_reference(
+    mapping: Mapping, ontology: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No record has such a column, so one is added to the product row type for this test.
+    original = graph.columns
+    monkeypatch.setattr(
+        graph, "columns", lambda table: (*original(table), "properties") if table == "product" else original(table)
+    )
+    broken, _ = column_of("category", "properties")(mapping, ontology)
+    (line,) = problems(broken, ontology)
+    assert "'properties'" in line and "overwrite" in line
 
 
 def test_graph_schema_raises_with_the_first_problem(mapping: Mapping, ontology: Ontology) -> None:
