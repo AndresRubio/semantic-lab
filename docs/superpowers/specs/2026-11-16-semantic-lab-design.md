@@ -360,7 +360,7 @@ the findings bear on later units:
    facts.
 3. Most of the wrong answers that ran were wrong about a rule no schema states: a certification
    with no end date still covers a harvest, honey includes its grades, and an order line counts
-   once however many of its flavour notes match. Unit 4 states none of the first two. The graph
+   once however many of its flavour notes match. Unit 4 states neither of the first two. The graph
    leaves `validUntil` off an open-ended certification, as Postgres leaves it NULL, so a query
    still has to treat a missing end date as open. It stores the hierarchy of the taxonomies as
    `BROADER`, so honey and its grades are a walk over it, which a query still has to write. The
