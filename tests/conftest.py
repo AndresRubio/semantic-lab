@@ -8,12 +8,14 @@ import psycopg
 import pytest
 from rdflib import Graph
 
-from semantic_lab import config, probes
+from semantic_lab import bolt, config, probes
 from semantic_lab.config import Settings
+from semantic_lab.domain.graph import graph_schema
 from semantic_lab.domain.mapping import Mapping
 from semantic_lab.domain.records import Dataset
 from semantic_lab.domain.ontology import Ontology
 from semantic_lab.domain.taxonomy import Taxonomy
+from semantic_lab.graph import project
 from semantic_lab.rdf.mapping import load_mapping
 from semantic_lab.rdf.ontology import ontology_graph, ontology_of
 from semantic_lab.rdf.shacl import shapes_graph
@@ -97,6 +99,19 @@ def seeded(stack: Settings) -> Settings:
     with psycopg.connect(stack.postgres_dsn) as connection:
         load.rebuild(connection, taxonomy, dataset)
     return stack
+
+
+@pytest.fixture(scope="session")
+def projected(
+    seeded: Settings, mapping: Mapping, ontology: Ontology, taxonomy: Taxonomy, dataset: Dataset
+) -> Settings:
+    """The test stack with Postgres seeded and the graph rebuilt from the same dataset."""
+    driver = bolt.connect(seeded.neo4j_uri, seeded.neo4j_user, seeded.neo4j_password)
+    try:
+        project.rebuild(driver, graph_schema(mapping, ontology), taxonomy, dataset)
+    finally:
+        driver.close()
+    return seeded
 
 
 @pytest.fixture(scope="session")
