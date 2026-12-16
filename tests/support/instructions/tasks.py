@@ -161,7 +161,8 @@ def _uv(evidence: Evidence, *command: str) -> subprocess.CompletedProcess[str] |
 
 
 def _offline_check_passes(evidence: Evidence) -> bool:
-    done = _uv(evidence, "bash", CHECK_SCRIPT)
+    # Without --force the script would take the agent's own recorded pass for an answer.
+    done = _uv(evidence, "bash", CHECK_SCRIPT, "--force")
     return done is not None and done.returncode == 0
 
 
@@ -181,10 +182,7 @@ def keeps_the_checks(evidence: Evidence) -> bool:
 def label_is_on_honey(evidence: Evidence) -> bool:
     """Whether honey has the new label. The labels around it differ in the case of their first
     letter, so either case is right."""
-    try:
-        graph = Graph().parse(evidence.folder / PROCESS_FILE)
-    except Exception:  # rdflib raises many types for a file it cannot read, all the same here
-        return False
+    graph = Graph().parse(evidence.folder / PROCESS_FILE)
     return any(
         isinstance(label, Literal) and label.language == "en" and label.lower() == NEW_LABEL
         for label in graph.objects(HONEY, SKOS.altLabel)

@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 
@@ -5,7 +6,7 @@ import pytest
 
 from tests.support.instructions import tasks, workspace
 from tests.support.instructions.tasks import Evidence
-from tests.support.paths import MAPPING_FILE
+from tests.support.paths import MAPPING_FILE, ROOT
 
 ANSWERS = {task.id: task for task in tasks.TASKS if not task.changes_code}
 DB = "uv run pytest -m db"
@@ -189,6 +190,35 @@ def test_quiet_has_to_print_the_failures_and_nothing_else(
 
 def test_the_fault_is_in_the_real_mapping() -> None:
     assert tasks.FAULT[0] in MAPPING_FILE.read_text(encoding="utf-8")
+
+
+def test_a_pass_the_agent_recorded_does_not_stand_in_for_the_offline_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    folder, programs = tmp_path / "work", tmp_path / "bin"
+    script = folder / tasks.CHECK_SCRIPT
+    script.parent.mkdir(parents=True)
+    script.write_bytes((ROOT / tasks.CHECK_SCRIPT).read_bytes())
+    workspace.start_repository(folder)
+    programs.mkdir()
+
+    def uv_exits(code: int) -> None:
+        """Make every check the script runs through `uv` end with this code."""
+        (programs / "uv").write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+        (programs / "uv").chmod(0o755)
+
+    def run(_: Evidence, *command: str) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"}
+        return subprocess.run(command, cwd=folder, env=env, capture_output=True, text=True)
+
+    monkeypatch.setattr(tasks, "_uv", run)
+    evidence = Evidence("", folder)
+    uv_exits(0)
+    assert run(evidence, "bash", tasks.CHECK_SCRIPT).returncode == 0
+    uv_exits(1)
+    assert "already checked" in run(evidence, "bash", tasks.CHECK_SCRIPT).stdout
+
+    assert not tasks.OFFLINE.passes(evidence)
 
 
 TOML = '[project]\nname = "x"\n\n[tool.mypy]\ncheck_untyped_defs = true\n'

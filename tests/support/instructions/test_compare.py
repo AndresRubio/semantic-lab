@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support.instructions import compare, contained
+from tests.support.instructions import compare, contained, tasks
 from tests.support.instructions.compare import Run, Setup
 from tests.support.instructions.tasks import Check, Evidence, Task
 from tests.support.instructions.transcript import Transcript
@@ -73,6 +73,17 @@ def test_a_check_that_breaks_on_what_the_agent_left_is_missed_and_says_why() -> 
 
     assert outcome == "failed"
     assert len(missed) == 1 and missed[0].startswith("reads a file (") and "stack.env" in missed[0]
+
+
+def test_a_taxonomy_that_cannot_be_read_is_missed_and_says_why(tmp_path: Path) -> None:
+    file = tmp_path / tasks.PROCESS_FILE
+    file.parent.mkdir(parents=True)
+    file.write_text("this is no Turtle", encoding="utf-8")
+    label = Check("label is on honey", tasks.label_is_on_honey)
+
+    _, missed = compare.judge(Task("one", "First?", True, (label,)), GOOD, tmp_path, {})
+
+    assert len(missed) == 1 and missed[0].startswith("label is on honey (")
 
 
 def test_a_session_of_another_cli_version_is_an_agent_error() -> None:
