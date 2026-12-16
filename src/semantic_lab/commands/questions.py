@@ -93,7 +93,10 @@ def _check_cypher(
 def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) -> int:
     parser = argparse.ArgumentParser(
         prog="questions",
-        description="Check the stored answers of the evaluation questions against Postgres.",
+        description=(
+            "Check the stored answers of the evaluation questions against Postgres and, for a "
+            "question with a Cypher, against Neo4j."
+        ),
     )
     parser.add_argument(
         "--questions-dir", type=Path, default=Path("questions"), help="dev.toml, heldout.toml, expected/"

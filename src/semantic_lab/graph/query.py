@@ -31,6 +31,10 @@ def read(
 
     The timeout must sit on the work function: `Session.run` takes no timeout, and a `timeout`
     keyword there becomes a query parameter.
+
+    A query the server refuses or stops raises `QueryError`. Any other driver error, such as a
+    lost connection (`ServiceUnavailable`), passes through as the driver raised it. Its message
+    is the driver's own and can hold a credential, so a caller redacts it with `bolt.detail`.
     """
 
     @neo4j.unit_of_work(timeout=timeout)

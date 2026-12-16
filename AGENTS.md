@@ -27,10 +27,11 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   generator's seed and `--taxonomy-dir` the folder of `.ttl` files.
 - `uv run --env-file .env python -m semantic_lab.commands.graph` [writes]: rebuilds the graph in
   Neo4j from the Postgres rows and the four taxonomies, so it needs a seeded Postgres and a
-  running Neo4j. It checks `ontology/` first, the Neo4j targets of the mapping included, and
-  reads the rows from Postgres in a read-only transaction. In Neo4j it drops every constraint the
-  schema does not name, of any kind, and creates the ten uniqueness constraints that are
-  missing, each in a transaction of its own. Then one write transaction deletes every node and
+  running Neo4j. It runs the three loaders and the two mapping checks over `ontology/` first, the
+  Neo4j targets of the mapping included, with no SHACL shapes, and reads the rows from Postgres in
+  a read-only transaction. In Neo4j it drops every constraint the schema does not name, of any
+  kind, and creates the ten uniqueness constraints that are missing, each in a transaction of its
+  own. Then one write transaction deletes every node and
   relationship in the database, loads the graph and counts it. When a count differs from the
   one the rows call for, that transaction rolls back and the old graph stays, with the
   constraints as they already are. The constraints come before the delete, so an old graph that
@@ -45,7 +46,7 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   questions, also has its Cypher run in a read transaction once its SQL matches the stored
   answer, so Neo4j has to be up and the graph rebuilt first. A Cypher that disagrees prints
   `DRIFT <id>  cypher` and one that fails prints `ERROR <id>  cypher: <reason>`. It exits 1
-  unless all are `ok`.
+  unless all are `ok`, and 2 on a missing setting.
 - `uv run --env-file .env python -m semantic_lab.commands.questions --write-expected` [writes]:
   writes `questions/expected/<id>.json` from the database instead of checking it. It reads
   Postgres alone and opens no Neo4j driver, though every setting still has to exist because the
@@ -55,8 +56,8 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   shapes in `shapes.ttl`, the mapping against the ontology and the row types, and the first 200
   orders exported as RDF against the data shapes. The mapping line also judges the Neo4j target
   of each entry and ends with the number of labels and relationship types they give. The shapes
-  run first and report their violations. When a loader then refuses the taxonomy or the ontology, its reason is the first
-  problem under that check, as one `loader:` line, and the mapping line says `not run`. A
+  run first and report their violations. When a loader then refuses the taxonomy or the
+  ontology, its reason is the first problem under that check, as one `loader:` line, and the mapping line says `not run`. A
   `mapping.yaml` the reader refuses, a key written twice for example, makes the mapping line
   `not read` with the reader's reason, whatever the loaders said, and the two checks before it
   still run. The mapping check also holds each column against its property: the column sits on
@@ -162,7 +163,9 @@ model tool-call check until `src/semantic_lab/agent/` exists.
 
 A change to the generator changes the rows, so it changes the pinned digest in
 `tests/seed/test_generate.py`, the stored answers in `questions/expected/` and the counts of the
-graph pinned in `tests/graph/test_statements.py` and `tests/graph/test_project_db.py`.
+graph pinned in `tests/graph/test_statements.py` and `tests/graph/test_project_db.py`, and the
+three figures of `tests/commands/test_graph_db.py` (24,239 nodes, `Lot` 600 and `CONTAINS`
+60,000).
 `tests/evals/test_reference_answers.py` recomputes every stored answer in plain Python from the
 in-memory dataset, so it fails until the answers are produced again. A change to the concepts of
 a taxonomy (a leaf, a region or a process added, removed or renamed by key) changes the digest and
@@ -201,8 +204,9 @@ CI runs one check the ladder leaves out: its `full` job runs the ontology comman
 on every pull request, because the suite validates only the first 200 orders.
 
 The test stack and the development stack together need about twice the memory of one
-(about 1.7 GiB for the development stack with no data loaded, see the measured facts), so
-stop the development stack with `docker compose down` first if the machine is tight.
+(about 1.7 GiB for the development stack with no data loaded, and Neo4j alone at 1.705 GiB
+once the graph is loaded; see the measured facts), so stop the development stack with
+`docker compose down` first if the machine is tight.
 Other containers on this Mac, such as the two Postgres ones on 5433 and 5434, are not ours:
 leave them.
 

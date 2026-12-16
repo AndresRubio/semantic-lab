@@ -29,6 +29,32 @@ showed it: the driver raised `ClientError` and no node was created. That file wa
 against `neo4j:2026.10.2-community`: a `CREATE` sent through `read` raises `QueryError` and
 leaves no node.
 
+A read transaction refuses schema and user commands too, on the same image. On 2026-12-16 each of
+these through `read` raised `QueryError`, and the driver's own error had the code
+`Neo.ClientError.Statement.AccessMode`:
+
+| Command | Message after `ClientError: ` |
+|---|---|
+| `CREATE CONSTRAINT probe_x FOR (n:Probe) REQUIRE n.x IS UNIQUE` | `Writing in read access mode not allowed. Attempted write to neo4j` |
+| `CREATE INDEX probe_i FOR (n:Probe) ON (n.y)` | `Writing in read access mode not allowed. Attempted write to neo4j` |
+| `CREATE USER ... SET PASSWORD ...` | `Writing in read access mode not allowed. Attempted write to system` |
+
+- The refusal comes from the access mode. The same three commands ran in a write transaction on
+  the same stack, `CREATE USER` included, which Community let through, and each was dropped
+  afterwards. A throwaway run on 2026-12-16 also saw `CREATE DATABASE`, `ALTER USER` and
+  `DROP USER` refused in a read transaction with the same code and the message ending in
+  `Attempted write to system`. No test holds those three.
+- `DROP CONSTRAINT` on a constraint made for the test was refused in a read transaction with
+  `Writing in read access mode not allowed`, and the constraint was still there afterwards.
+- `SHOW CONSTRAINTS`, `SHOW INDEXES` and `SHOW USERS` ran in a read transaction. `SHOW USERS`
+  listed the user names, `neo4j` alone on a fresh stack.
+- Tests in `tests/graph/test_query_db.py` hold the first table and the drop:
+  `test_a_schema_or_user_command_in_a_read_transaction_is_refused_for_the_access_mode`,
+  `test_dropping_a_constraint_in_a_read_transaction_is_refused_and_it_stays` and
+  `test_the_refused_commands_are_valid_in_a_write_transaction`. Each drops what it made in a
+  `finally` and compares `SHOW CONSTRAINTS`, `SHOW INDEXES` and `SHOW USERS` with the lists
+  from before it began.
+
 ## Cube Store
 
 The design did not expect this one. With `CUBEJS_DEV_MODE=false`, Cube failed `/readyz` and
@@ -236,15 +262,17 @@ the runs it wrote: `questions/baseline/2026-12-09-fenced.jsonl` and
 development questions and the seeds 7, 8 and 9. A model gets the schema, the 70 concepts and one
 question, answers with one query and sees no error.
 
-A question counts for a model when its answer was right with every seed. The tool now asks the
-14 development questions of `questions/dev.toml`, the eight of that day and six path questions,
-so a new run is no like-for-like repeat of the runs in `questions/baseline/`:
+A question counts for a model when its answer was right with every seed:
 
 | Model | `--reply fenced` | `--reply json` | Median seconds for one answer, fenced |
 |---|---|---|---|
 | `qwen2.5-coder:3b` | 1 of 8 | 1 of 8 | 3.3 |
 | `qwen2.5-coder:7b` | 1 of 8 | 0 of 8 | 5.1 |
 | `gemma4:latest` | 3 of 8 | 2 of 8 | 42.8 |
+
+The tool now asks the 14 development questions of `questions/dev.toml`, the eight of that day and
+six path questions, so a new run is no like-for-like repeat of the runs in
+`questions/baseline/`.
 
 The 72 fenced runs took 21 minutes of model time and the 72 JSON runs 18. The longest prompt
 was 2,160 tokens for the qwen models and 2,434 for `gemma4`, and the longest answer 2,656
@@ -395,7 +423,7 @@ that was not kept.
   pins every one of them.
 - Memory: `docker stats --no-stream` right after the first load showed Neo4j at 1.507 GiB,
   Postgres at 37.19 MiB and Cube at 93.97 MiB. After three more rebuilds Neo4j stood at 1.705 GiB
-  and Postgres at 39.58 MiB. Neo4j was at 1.29 GiB with no data in the table above.
+  and Postgres at 39.58 MiB. Neo4j was at 1.29 GiB with no data in the Memory section above.
 - `SHOW CONSTRAINTS` listed 10 constraints, all `NODE_PROPERTY_UNIQUENESS`.
 - A rebuild over a graph that cannot take a constraint: with `farm_code` dropped by hand and two
   `Farm` nodes with the code `F-DUP` created, the command exited 1 with

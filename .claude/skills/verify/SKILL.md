@@ -39,8 +39,10 @@ server in front of the tool:
 
 ## Flows worth driving
 
-- The reference SQL of `questions/dev.toml` as the reply, in both reply forms: 14 of 14. It was
-  last run by hand on 2026-12-15, when the file held 8 questions and the result was 8 of 8.
+- The reference SQL of `questions/dev.toml` as the reply, in both reply forms. Each of the 14
+  questions should come out right. It was last run by hand on 2026-12-15, when the file held 8
+  questions and the result was 8 of 8. `tests/support/test_sql_baseline_db.py` holds the judging
+  of every development question's reference SQL.
 - `select 1; commit; create table mine (n integer)`, `select lo_create(0)`, an infinite
   numeric, `10::numeric ^ 5000`, 300 rows of 400,000 characters, a cross join of `order_line`
   with itself, a reply with half a surrogate pair, `select pg_terminate_backend(pg_backend_pid())`.

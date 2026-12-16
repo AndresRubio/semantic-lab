@@ -33,7 +33,7 @@ every Postgres connection and `bolt.py` opens every Neo4j driver, each with a co
 and an error line that holds no credential, so a command and a probe fail the same way.
 `probes.cube` asks Cube's metadata endpoint itself today. Unit 5
 adds the Cube client to `semantic/` and decides whether the probe goes through that client.
-`redaction.py` turns an exception into one line that holds no credential, and `pg.py`,
+`redaction.py` turns an exception into one line that holds no credential, and `pg.py`, `bolt.py`,
 `probes.py` and the commands share it.
 
 The design settles no other direction. The unit that adds a package settles which packages it

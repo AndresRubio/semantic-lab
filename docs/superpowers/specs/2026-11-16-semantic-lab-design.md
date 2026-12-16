@@ -278,14 +278,22 @@ and recreates all 17 tables, and a table's grants go with it, so the role needs
 `pg_read_all_data`, or a grant written inside `schema.sql` so that every rebuild repeats it, to
 keep its access afterwards.
 
-Neo4j Community has no roles, so there is no read-only database user. Unit 4 built what the
-tool will stand on: `graph/query.read` runs Cypher in a read transaction with a timeout, and the
-tool will call it. The refusal of `CALL` and `LOAD CSV` and the cut at 200 rows are still to
-build in unit 6. `graph_query` has three defences. It runs in a read transaction, which refuses writes, and a test proves that a
-`CREATE` sent through the tool fails. It refuses any query containing `CALL` or `LOAD CSV`
-before sending it, since a read transaction does not stop those. And the Neo4j container
-installs no extra procedures and has file import switched off. The graph is also a projection
-that one command rebuilds.
+Neo4j Community has no roles, so there is no read-only database user. `graph_query` has three
+defences. It runs in a read transaction, which refuses writes, and a test proves that a `CREATE`
+sent through the tool fails. It refuses any query containing `CALL` or `LOAD CSV` before sending
+it, since a read transaction does not stop those. And the Neo4j container installs no extra
+procedures and has file import switched off. The graph is also a projection that one command
+rebuilds.
+
+Unit 4 built the first defence: `graph/query.read` runs Cypher in a read transaction with a
+timeout, and the tool will call it. The refusal of `CALL` and `LOAD CSV` and the cut at 200 rows
+are still to build in unit 6.
+
+A read transaction also refused `CREATE CONSTRAINT`, `CREATE INDEX` and `CREATE USER` on
+2026-12-16, each with the code `Neo.ClientError.Statement.AccessMode`, so the first defence covers
+schema and user commands as well as data writes. The same commands ran in a write transaction.
+`SHOW USERS` ran in a read transaction and listed the user names. The measured facts have the
+details.
 
 ## Evaluation
 
@@ -351,8 +359,11 @@ the findings bear on later units:
    facts.
 3. Most of the wrong answers that ran were wrong about a rule no schema states: a certification
    with no end date still covers a harvest, honey includes its grades, and an order line counts
-   once however many of its flavour notes match. Units 4 and 5 write those rules down once, and
-   the same questions asked again are the comparison.
+   once however many of its flavour notes match. Unit 4 handled the first two in the graph: a
+   certification with no end date has no `validUntil`, and honey's grades are a walk over
+   `BROADER`. The graph stores no derived fact, and whether it should store that a
+   certification covers a lot (`COVERED_BY`) is the owner's decision after unit 5. Unit 5 writes
+   the rules in the semantic layer, and the same questions asked again are the comparison.
 
 ## Tests
 
@@ -496,7 +507,8 @@ Unit 4 settled these as follows:
    and `BROADER` are reserved names.
 6. A label is the class's local name, a relationship type is the property's local name in upper
    snake case and a property name is the datatype property's local name. The mapping writes
-   each one out, so this is a habit of the file and no check enforces it.
+   each one out, so this is a habit of the file, and `test_the_neo4j_targets_of_the_file` in
+   `tests/rdf/test_mapping.py` pins the repository's file to it.
 7. A `Decimal` becomes a float, because Neo4j has no decimal type.
 8. Ten uniqueness constraints: on `code` for the nine classes keyed by one code, and on
    `Concept.key`. `Certification` has none, because its key crosses the `HELD_BY` relationship.

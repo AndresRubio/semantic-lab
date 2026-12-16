@@ -256,7 +256,7 @@ def test_an_order_line_keeps_its_figures_as_floats_on_the_relationship(
     assert len(lines.rows) == len(dataset.order_lines)
 
 
-def test_expected_is_what_the_spike_measured(
+def test_expected_holds_the_pinned_counts_of_nodes_and_relationships(
     schema: GraphSchema, taxonomy: Taxonomy, dataset: Dataset
 ) -> None:
     counts = expected(schema, taxonomy, dataset)
