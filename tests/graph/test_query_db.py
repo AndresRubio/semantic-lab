@@ -4,6 +4,7 @@ from datetime import date
 
 import neo4j
 import pytest
+from neo4j.exceptions import Neo4jError
 
 from semantic_lab import bolt
 from semantic_lab.graph import query
@@ -68,3 +69,94 @@ def test_a_query_that_never_ends_is_stopped_by_the_timeout(driver: neo4j.Driver)
         )
 
     assert time.monotonic() - started < 10
+
+
+PROBE_USER = "probe_user"
+PROBE_PASSWORD = "throwaway-probe-literal-1"  # a user of the test stack, dropped in the same test
+CLEANUP = (
+    "DROP CONSTRAINT probe_x IF EXISTS",
+    "DROP CONSTRAINT probe_d IF EXISTS",
+    "DROP INDEX probe_i IF EXISTS",
+    f"DROP USER {PROBE_USER} IF EXISTS",
+)
+SCHEMA_AND_ADMINISTRATION = {
+    "constraint": ("CREATE CONSTRAINT probe_x FOR (n:Probe) REQUIRE n.x IS UNIQUE", "neo4j"),
+    "index": ("CREATE INDEX probe_i FOR (n:Probe) ON (n.y)", "neo4j"),
+    "user": (f"CREATE USER {PROBE_USER} SET PASSWORD '{PROBE_PASSWORD}' CHANGE NOT REQUIRED", "system"),
+}
+
+
+def _names(driver: neo4j.Driver, cypher: str) -> list[str]:
+    return sorted(str(row[0]) for row in query.read(driver, cypher).rows)
+
+
+def _schema_and_users(driver: neo4j.Driver) -> tuple[list[str], list[str], list[str]]:
+    return (
+        _names(driver, "SHOW CONSTRAINTS YIELD name RETURN name"),
+        _names(driver, "SHOW INDEXES YIELD name RETURN name"),
+        _names(driver, "SHOW USERS YIELD user RETURN user"),
+    )
+
+
+def _write(driver: neo4j.Driver, cypher: str) -> None:
+    with driver.session() as session:
+        session.execute_write(lambda tx: tx.run(cypher).consume())
+
+
+def _clean_up(driver: neo4j.Driver) -> None:
+    for cypher in CLEANUP:
+        _write(driver, cypher)
+
+
+@pytest.mark.parametrize("kind", SCHEMA_AND_ADMINISTRATION)
+def test_a_schema_or_user_command_in_a_read_transaction_is_refused_for_the_access_mode(
+    driver: neo4j.Driver, kind: str
+) -> None:
+    cypher, database = SCHEMA_AND_ADMINISTRATION[kind]
+    before = _schema_and_users(driver)
+    try:
+        with pytest.raises(query.QueryError) as refused:
+            query.read(driver, cypher)
+        with driver.session() as session, pytest.raises(Neo4jError) as raw:
+            session.execute_read(lambda tx: tx.run(cypher).consume())
+
+        assert str(refused.value) == (
+            f"ClientError: Writing in read access mode not allowed. Attempted write to {database}"
+        )
+        assert raw.value.code == "Neo.ClientError.Statement.AccessMode"
+        assert _schema_and_users(driver) == before
+    finally:
+        _clean_up(driver)
+
+
+def test_dropping_a_constraint_in_a_read_transaction_is_refused_and_it_stays(
+    driver: neo4j.Driver,
+) -> None:
+    before = _schema_and_users(driver)
+    try:
+        _write(driver, "CREATE CONSTRAINT probe_d FOR (n:Probe) REQUIRE n.d IS UNIQUE")
+        with_it = _schema_and_users(driver)
+        with pytest.raises(query.QueryError, match="Writing in read access mode not allowed"):
+            query.read(driver, "DROP CONSTRAINT probe_d")
+
+        assert "probe_d" in with_it[0]
+        assert _schema_and_users(driver) == with_it
+    finally:
+        _clean_up(driver)
+    assert _schema_and_users(driver) == before
+
+
+def test_the_refused_commands_are_valid_in_a_write_transaction(driver: neo4j.Driver) -> None:
+    """So the refusals above come from the access mode, not from a command the server rejects."""
+    before = _schema_and_users(driver)
+    try:
+        for cypher, _database in SCHEMA_AND_ADMINISTRATION.values():
+            _write(driver, cypher)
+        constraints, indexes, users = _schema_and_users(driver)
+
+        assert "probe_x" in constraints
+        assert "probe_i" in indexes
+        assert PROBE_USER in users
+    finally:
+        _clean_up(driver)
+    assert _schema_and_users(driver) == before

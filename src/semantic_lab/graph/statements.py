@@ -18,6 +18,7 @@ from semantic_lab.domain.graph import (
     CONCEPT_KEY,
     CONCEPT_LABEL,
     CONCEPT_PROPERTIES,
+    ROW_PROPERTIES,
     GraphSchema,
     NodeType,
     Reference,
@@ -114,7 +115,7 @@ def _concept_cypher() -> str:
 
 
 def _node_cypher(labels: tuple[str, ...], references: tuple[Reference, ...]) -> str:
-    lines = ["UNWIND $rows AS row", f"CREATE (n:{':'.join(labels)})", "SET n += row.properties"]
+    lines = ["UNWIND $rows AS row", f"CREATE (n:{':'.join(labels)})", f"SET n += row.{ROW_PROPERTIES}"]
     if references:
         lines.append("WITH n, row")
         lines += [
@@ -133,7 +134,7 @@ def _relationship_cypher(type_: str, start: tuple[str, str], end: tuple[str, str
             f"MATCH (a:{start[0]} {{{start[1]}: row.start}})",
             f"MATCH (b:{end[0]} {{{end[1]}: row.end}})",
             f"CREATE (a)-[r:{type_}]->(b)",
-            "SET r += row.properties",
+            f"SET r += row.{ROW_PROPERTIES}",
         ]
     )
 
@@ -141,7 +142,7 @@ def _relationship_cypher(type_: str, start: tuple[str, str], end: tuple[str, str
 def _concept_rows(taxonomy: Taxonomy) -> tuple[Row, ...]:
     return tuple(
         {
-            "properties": dict(
+            ROW_PROPERTIES: dict(
                 zip(
                     CONCEPT_PROPERTIES,
                     (c.key, c.scheme, c.iri, c.label_en, c.label_es),
@@ -155,7 +156,7 @@ def _concept_rows(taxonomy: Taxonomy) -> tuple[Row, ...]:
 
 def _broader_rows(taxonomy: Taxonomy) -> tuple[Row, ...]:
     return tuple(
-        {"start": c.key, "end": c.parent_key, "properties": {}}
+        {"start": c.key, "end": c.parent_key, ROW_PROPERTIES: {}}
         for c in taxonomy.concepts
         if c.parent_key is not None
     )
@@ -166,7 +167,7 @@ def _relationship_rows(relationship: RelationshipType, dataset: Dataset) -> tupl
         {
             "start": _plain(getattr(record, relationship.start.column)),
             "end": _plain(getattr(record, relationship.end.column)),
-            "properties": _properties(record, relationship.properties),
+            ROW_PROPERTIES: _properties(record, relationship.properties),
         }
         for record in rows(dataset, relationship.table)
     )
@@ -182,7 +183,7 @@ def _groups(node: NodeType, taxonomy: Taxonomy, dataset: Dataset) -> list[_Group
             for extra, keys in covered
             if getattr(record, extra.condition.column) in keys
         )
-        row: Row = {"properties": _properties(record, node.properties)}
+        row: Row = {ROW_PROPERTIES: _properties(record, node.properties)}
         for reference in node.references:
             row[reference.column] = _plain(getattr(record, reference.column))
         found.setdefault(extra_labels, []).append(row)

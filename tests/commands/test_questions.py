@@ -1,8 +1,10 @@
 import io
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
+from neo4j.exceptions import ServiceUnavailable
 
 from semantic_lab.commands import questions
 from tests.support import envfile
@@ -163,3 +165,35 @@ def test_neo4j_down_exits_1_with_one_line_and_no_password(
     assert "Traceback" not in err.getvalue()
     assert PASSWORD not in out.getvalue() + err.getvalue()
     assert out.getvalue() == ""
+
+
+class RecordingDriver:
+    closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_a_driver_error_in_the_middle_of_the_run_is_one_neo4j_line_and_closes_the_driver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver = RecordingDriver()
+
+    def lose_the_server(*args: object, **kwargs: object) -> Any:
+        raise ServiceUnavailable(f"lost the server at neo4j:{PASSWORD}@127.0.0.1\nsecond {PASSWORD}")
+
+    monkeypatch.setattr(questions.pg, "connect", lambda dsn: FakeConnection())
+    monkeypatch.setattr(questions.reference, "run_sql", lambda connection, question: [[1]])
+    monkeypatch.setattr(questions.bolt, "connect", lambda *args, **kwargs: driver)
+    monkeypatch.setattr(questions.query, "read", lose_the_server)
+    out, err = io.StringIO(), io.StringIO()
+
+    code = questions.main(
+        ["--questions-dir", str(cypher_questions_dir(tmp_path))], neo4j_down_env(), out, err
+    )
+
+    assert code == 1
+    assert err.getvalue().startswith("neo4j: ")
+    assert len(err.getvalue().splitlines()) == 1
+    assert PASSWORD not in out.getvalue() + err.getvalue()
+    assert driver.closed
