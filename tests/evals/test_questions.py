@@ -55,6 +55,17 @@ def test_a_tolerance_may_be_a_whole_number(tmp_path: Path) -> None:
     assert loaded[0].tolerance == (1.0,)
 
 
+def test_load_reads_the_cypher_of_a_question(tmp_path: Path) -> None:
+    cypher = "MATCH (l:Lot) RETURN count(l) AS lots"
+    loaded = questions.load(write(tmp_path, VALID + f'cypher = "{cypher}"\n'))
+
+    assert loaded[0].cypher == cypher
+
+
+def test_load_gives_none_for_a_question_with_no_cypher(tmp_path: Path) -> None:
+    assert questions.load(write(tmp_path, VALID))[0].cypher is None
+
+
 def test_kinds_are_the_four_the_design_names() -> None:
     assert questions.KINDS == ("metric", "path", "hierarchy", "mixed")
 
@@ -79,6 +90,9 @@ CASES = {
     "a negative tolerance": VALID + "tolerance = { lots = -0.5 }\n",
     "an infinite tolerance": VALID + "tolerance = { lots = inf }\n",
     "a tolerance that is no number": VALID + "tolerance = { lots = nan }\n",
+    "an empty cypher": VALID + 'cypher = ""\n',
+    "a cypher of only spaces": VALID + 'cypher = "  "\n',
+    "a cypher that is a number": VALID + "cypher = 3\n",
 }
 
 

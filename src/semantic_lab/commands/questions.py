@@ -1,4 +1,5 @@
-"""The questions command: check each stored answer against the seeded database, or rewrite them."""
+"""The questions command: check each stored answer against the seeded database and the graph, or
+rewrite them from the database."""
 
 import argparse
 import json
@@ -8,11 +9,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
+import neo4j
 import psycopg
+from neo4j.exceptions import DriverError
 
-from semantic_lab import config, pg, redaction
-from semantic_lab.evals import questions, reference
+from semantic_lab import bolt, config, pg, redaction
+from semantic_lab.evals import questions, reference, scorer
 from semantic_lab.evals.questions import MissingAnswer, Question, QuestionError
+from semantic_lab.graph import query
 
 FILES = ("dev.toml", "heldout.toml")
 
@@ -29,6 +33,7 @@ def _write_expected(directory: Path, question: Question, rows: list[list[object]
 
 def _check(
     connection: psycopg.Connection[Any],
+    driver: neo4j.Driver | None,
     question: Question,
     directory: Path,
     write: bool,
@@ -36,7 +41,8 @@ def _check(
     out: TextIO,
 ) -> bool:
     """Run one question and print its line. A query that fails is this question's error and
-    nothing else: the connection is rolled back so the next question starts clean."""
+    nothing else: the connection is rolled back so the next question starts clean. The Cypher
+    runs only when the SQL gave the stored answer, and only when a driver is given."""
     try:
         rows = questions.to_json_rows(reference.run_sql(connection, question))
         if write:
@@ -57,10 +63,30 @@ def _check(
         out.write(f"ERROR {question.id}  {pg.detail(error, dsn)}\n")
         return False
     connection.rollback()
-    if rows == expected:
+    if rows != expected:
+        out.write(f"DRIFT {question.id}\n")
+        return False
+    if driver is not None and question.cypher is not None:
+        return _check_cypher(driver, question, question.cypher, expected, out)
+    out.write(f"ok {question.id}\n")
+    return True
+
+
+def _check_cypher(
+    driver: neo4j.Driver, question: Question, cypher: str, expected: list[list[object]], out: TextIO
+) -> bool:
+    """Hold the question's Cypher against its stored answer and print the question's line. A
+    driver error is no question's fault, so it goes up to the caller."""
+    try:
+        result = query.read(driver, cypher)
+        rows = questions.to_json_rows(reference.arrange(question, result.columns, result.rows))
+    except (query.QueryError, QuestionError) as error:
+        out.write(f"ERROR {question.id}  cypher: {error}\n")
+        return False
+    if scorer.is_correct(question, expected, rows):
         out.write(f"ok {question.id}\n")
         return True
-    out.write(f"DRIFT {question.id}\n")
+    out.write(f"DRIFT {question.id}  cypher\n")
     return False
 
 
@@ -98,22 +124,39 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     except pg.ConnectError as error:
         err.write(f"postgres: {error}\n")
         return 1
+    # Stored answers are written from SQL alone, so writing them needs no graph.
+    driver: neo4j.Driver | None = None
+    password = settings.neo4j_password
+    if not args.write_expected and any(question.cypher for question in every):
+        try:
+            driver = bolt.connect(settings.neo4j_uri, settings.neo4j_user, password)
+        except bolt.ConnectError as error:
+            connection.close()
+            err.write(f"neo4j: {error}\n")
+            return 1
     try:
         with connection:
             # A reference query reads only. The server refuses a write in a read-only transaction.
             connection.read_only = True
             results = [
-                _check(connection, question, expected_dir, args.write_expected, dsn, out)
+                _check(connection, driver, question, expected_dir, args.write_expected, dsn, out)
                 for question in every
             ]
     except psycopg.Error as error:
         # The connection itself failed in the middle of the run, not one question's query.
         err.write(f"postgres: {pg.detail(error, dsn)}\n")
         return 1
+    except DriverError as error:
+        # The driver lost the server in the middle of the run, not one question's query.
+        err.write(f"neo4j: {bolt.detail(error, password)}\n")
+        return 1
     except OSError as error:
         # Only writing a stored answer touches a file once the connection is open.
         err.write(f"questions: {redaction.detail(error)}\n")
         return 1
+    finally:
+        if driver is not None:
+            driver.close()
     return 0 if all(results) else 1
 
 

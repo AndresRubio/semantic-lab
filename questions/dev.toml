@@ -166,3 +166,131 @@ where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
   and grouped.key in ('process.washed', 'process.natural', 'process.honey')
 group by grouped.key, grouped.label_en
 """
+
+[[question]]
+id = "path-customers-of-lot-0417"
+kind = "path"
+text = "Which customers received coffee from lot L-0417? A customer received it when one of its orders has a line filled from a roast batch that the lot is a component of. Give each customer's name."
+columns = ["customer"]
+key = ["customer"]
+ordered = false
+sql = """
+select distinct c.name as customer
+from roast_batch_lot rbl
+join order_line ol on ol.roast_batch_code = rbl.roast_batch_code
+join sales_order o on o.code = ol.order_code
+join customer c on c.code = o.customer_code
+where rbl.lot_code = 'L-0417'
+"""
+cypher = """
+MATCH (:Lot {code: 'L-0417'})<-[:ROASTED_FROM]-(:RoastBatch)<-[:CONTAINS]-(:Order)-[:PLACED_BY]->(c:Customer)
+RETURN DISTINCT c.name AS customer
+"""
+
+[[question]]
+id = "path-farms-shared-by-alba-and-brisa"
+kind = "path"
+text = "Which farms supply both the product Alba and the product Brisa? A farm supplies a product when a lot harvested from the farm is a component of a roast batch of the product. Give each farm's name."
+columns = ["farm"]
+key = ["farm"]
+ordered = false
+sql = """
+select distinct f.name as farm
+from farm f
+join lot_farm lf on lf.farm_code = f.code
+join roast_batch_lot rbl on rbl.lot_code = lf.lot_code
+join roast_batch rb on rb.code = rbl.roast_batch_code
+join product p on p.code = rb.product_code
+where p.name in ('Alba', 'Brisa')
+group by f.code, f.name
+having count(distinct p.name) = 2
+"""
+cypher = """
+MATCH (f:Farm)<-[:HARVESTED_FROM]-(:Lot)<-[:ROASTED_FROM]-(:RoastBatch)-[:BATCH_OF]->(p:Product)
+WHERE p.name IN ['Alba', 'Brisa']
+WITH f, collect(DISTINCT p.name) AS names
+WHERE size(names) = 2
+RETURN f.name AS farm
+"""
+
+[[question]]
+id = "path-farms-of-recalled-lots"
+kind = "path"
+text = "From which farms was each recalled lot harvested? A recalled lot is one with a quality incident of the kind recall. Give the lot's code and the farm's name, one row for each pair."
+columns = ["lot", "farm"]
+key = ["lot", "farm"]
+ordered = false
+sql = """
+select distinct l.code as lot, f.name as farm
+from quality_incident qi
+join lot l on l.code = qi.lot_code
+join lot_farm lf on lf.lot_code = l.code
+join farm f on f.code = lf.farm_code
+where qi.kind = 'recall'
+"""
+cypher = """
+MATCH (:QualityIncident {kind: 'recall'})-[:AFFECTS]->(l:Lot)-[:HARVESTED_FROM]->(f:Farm)
+RETURN DISTINCT l.code AS lot, f.name AS farm
+"""
+
+[[question]]
+id = "path-products-of-cooperative-cerro-alto"
+kind = "path"
+text = "Which products were roasted from lots of the cooperative Cerro Alto? A product was roasted from a lot when the lot is a component of one of the product's roast batches. Give each product's name."
+columns = ["product"]
+key = ["product"]
+ordered = false
+sql = """
+select distinct p.name as product
+from cooperative co
+join lot l on l.cooperative_code = co.code
+join roast_batch_lot rbl on rbl.lot_code = l.code
+join roast_batch rb on rb.code = rbl.roast_batch_code
+join product p on p.code = rb.product_code
+where co.name = 'Cerro Alto'
+"""
+cypher = """
+MATCH (:Cooperative {name: 'Cerro Alto'})<-[:PRODUCED_BY]-(:Lot)<-[:ROASTED_FROM]-(:RoastBatch)-[:BATCH_OF]->(p:Product)
+RETURN DISTINCT p.name AS product
+"""
+
+[[question]]
+id = "path-products-from-africa"
+kind = "path"
+text = "Which products contain coffee grown in Africa? A product contains it when one of its roast batches has a component lot whose cooperative's region is under Africa in the geography taxonomy. Give each product's name."
+columns = ["product"]
+key = ["product"]
+ordered = false
+sql = """
+select distinct p.name as product
+from concept_closure cc
+join cooperative co on co.region_key = cc.descendant_key
+join lot l on l.cooperative_code = co.code
+join roast_batch_lot rbl on rbl.lot_code = l.code
+join roast_batch rb on rb.code = rbl.roast_batch_code
+join product p on p.code = rb.product_code
+where cc.ancestor_key = 'geo.africa'
+"""
+cypher = """
+MATCH (:Concept {key: 'geo.africa'})<-[:BROADER*0..]-(:Concept)<-[:IN_REGION]-(:Cooperative)<-[:PRODUCED_BY]-(:Lot)<-[:ROASTED_FROM]-(:RoastBatch)-[:BATCH_OF]->(p:Product)
+RETURN DISTINCT p.name AS product
+"""
+
+[[question]]
+id = "path-lots-shipped-with-lot-0417"
+kind = "path"
+text = "Which other lots travelled in the same shipment as lot L-0417? Give each lot's code, without L-0417 itself."
+columns = ["lot"]
+key = ["lot"]
+ordered = false
+sql = """
+select distinct other.code as lot
+from lot l
+join lot other on other.shipment_code = l.shipment_code
+where l.code = 'L-0417' and other.code <> 'L-0417'
+"""
+cypher = """
+MATCH (:Lot {code: 'L-0417'})-[:SHIPPED_IN]->(:Shipment)<-[:SHIPPED_IN]-(other:Lot)
+WHERE other.code <> 'L-0417'
+RETURN other.code AS lot
+"""

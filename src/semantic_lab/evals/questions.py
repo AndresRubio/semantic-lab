@@ -32,6 +32,8 @@ class Question:
     # How far a number may be from the stored one and still be right, one value for each of
     # `columns`. 0.0 is a column the file names no tolerance for: its numbers have to be equal.
     tolerance: tuple[float, ...]
+    # The reference Cypher, for a question the graph answers.
+    cypher: str | None = None
 
 
 def _strings(raw: dict[str, object], field: str, label: str) -> tuple[str, ...]:
@@ -93,6 +95,7 @@ def _build(raw: dict[str, object], position: int) -> Question:
         ordered=ordered,
         sql=_text(raw, "sql", identifier),
         tolerance=_tolerance(raw, columns, identifier),
+        cypher=_text(raw, "cypher", identifier) if "cypher" in raw else None,
     )
 
 

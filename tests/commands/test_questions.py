@@ -76,6 +76,9 @@ class FakeConnection:
     def rollback(self) -> None:
         return None
 
+    def close(self) -> None:
+        return None
+
 
 def test_a_write_failure_is_reported_in_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -95,3 +98,68 @@ def test_a_write_failure_is_reported_in_one_line(
     assert err.getvalue().startswith("questions: FileExistsError: ")
     assert len(err.getvalue().splitlines()) == 1
     assert "Traceback" not in err.getvalue()
+
+
+CYPHER_QUESTION = """
+[[question]]
+id = "path-one"
+kind = "path"
+text = "A test question."
+columns = ["n"]
+key = ["n"]
+ordered = false
+sql = "select 1 as n"
+cypher = "RETURN 1 AS n"
+"""
+
+
+def cypher_questions_dir(tmp_path: Path) -> Path:
+    (tmp_path / "expected").mkdir()
+    for name, question_id in zip(questions.FILES, ("path-one", "path-two"), strict=True):
+        text = CYPHER_QUESTION.replace("path-one", question_id)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        (tmp_path / "expected" / f"{question_id}.json").write_text(
+            '{"rows": [[1]]}', encoding="utf-8"
+        )
+    return tmp_path
+
+
+def neo4j_down_env() -> dict[str, str]:
+    env = down_env()
+    env["SEMANTIC_LAB_NEO4J_URI"] = "bolt://127.0.0.1:1"
+    env["SEMANTIC_LAB_NEO4J_PASSWORD"] = PASSWORD
+    return env
+
+
+def test_with_a_cypher_question_and_both_stores_down_postgres_fails_first(
+    tmp_path: Path,
+) -> None:
+    out, err = io.StringIO(), io.StringIO()
+
+    code = questions.main(
+        ["--questions-dir", str(cypher_questions_dir(tmp_path))], neo4j_down_env(), out, err
+    )
+
+    assert code == 1
+    assert err.getvalue().startswith("postgres: ")
+    assert len(err.getvalue().splitlines()) == 1
+    assert out.getvalue() == ""
+
+
+def test_neo4j_down_exits_1_with_one_line_and_no_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(questions.pg, "connect", lambda dsn: FakeConnection())
+    monkeypatch.setattr(questions.reference, "run_sql", lambda connection, question: [[1]])
+    out, err = io.StringIO(), io.StringIO()
+
+    code = questions.main(
+        ["--questions-dir", str(cypher_questions_dir(tmp_path))], neo4j_down_env(), out, err
+    )
+
+    assert code == 1
+    assert err.getvalue().startswith("neo4j: ")
+    assert len(err.getvalue().splitlines()) == 1
+    assert "Traceback" not in err.getvalue()
+    assert PASSWORD not in out.getvalue() + err.getvalue()
+    assert out.getvalue() == ""
