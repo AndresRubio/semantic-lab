@@ -215,14 +215,24 @@ Three checks hold the layers together:
    once, and the Postgres targets, which exist as tables and columns of the generator's row
    types and, in the database suite, of the schema. A column also has to fit its property: it
    sits on a table of the property's domain, and its row type holds what the range needs.
-   Units 4 and 5 add the Neo4j and Cube
-   targets with their checks: the Cube members are checked offline against the model's YAML
-   files and the Neo4j targets in the database suite, and every Cube member's `meta.iri` is an
-   ontology term whose entry lists that member.
+   Unit 4 added the Neo4j targets with their checks, described below, and unit 5 adds the Cube
+   targets: the Cube members are checked offline against the model's YAML files, and every
+   Cube member's `meta.iri` is an ontology term whose entry lists that member.
 3. The first 200 orders of the generator's rows, taken in memory with the rows they name and
    exported as RDF through the mapping, pass the SHACL shapes. This runs offline, with no
    Postgres. The offline suite validates the first 200 orders, and `--full` validates every row
    in about two minutes.
+
+Unit 4 gave every entry of `mapping.yaml` a `neo4j` key beside `postgres`. The key takes one of
+four forms or `none`: `{label: Lot}` for a class that becomes a node label, `{relationship:
+ROASTED_FROM}` for a class or an object property that becomes a relationship type, `{property:
+weightKg}` for a datatype property, and `{endpoint: start}` or `{endpoint: end}` for the property
+that names one end of a class projected as a relationship. The offline part of check 2 for these
+targets is in the ontology command's mapping line, which refuses a name that is no plain label,
+type or property name, a form a term cannot take, and a reference or endpoint column that is no
+column of its table. The part that needs a database is in `tests/graph/test_project_db.py`: the
+rebuild counts every label and relationship type against the rows and refuses a graph whose
+counts differ.
 
 ## The agent
 
@@ -268,8 +278,10 @@ and recreates all 17 tables, and a table's grants go with it, so the role needs
 `pg_read_all_data`, or a grant written inside `schema.sql` so that every rebuild repeats it, to
 keep its access afterwards.
 
-Neo4j Community has no roles, so there is no read-only database user. `graph_query` has three
-defences. It runs in a read transaction, which refuses writes, and a test proves that a
+Neo4j Community has no roles, so there is no read-only database user. Unit 4 built what the
+tool will stand on: `graph/query.read` runs Cypher in a read transaction with a timeout, and the
+tool will call it. The refusal of `CALL` and `LOAD CSV` and the cut at 200 rows are still to
+build in unit 6. `graph_query` has three defences. It runs in a read transaction, which refuses writes, and a test proves that a
 `CREATE` sent through the tool fails. It refuses any query containing `CALL` or `LOAD CSV`
 before sending it, since a read transaction does not stop those. And the Neo4j container
 installs no extra procedures and has file import switched off. The graph is also a projection
@@ -469,3 +481,25 @@ services before anything is built on them:
 The exact Postgres columns, the Cypher constraints, whether order lines are nodes or
 relationships (inside the 100,000-node limit), the prompt text, the trace field names, and how
 the `db` tests start their containers.
+
+Unit 4 settled these as follows:
+
+1. An order line is a relationship, `(:Order)-[:CONTAINS {lineNo, bags, unitPrice, amount, kg}]->(:RoastBatch)`.
+   The ontology keeps `sl:OrderLine` as a class because RDF has no properties on a relation. The
+   line's product is the batch's product, so `sl:sells` has the target `none`.
+2. A batch component is a relationship for the same reason, `(:RoastBatch)-[:ROASTED_FROM {share}]->(:Lot)`.
+3. With 1 and 2 the graph holds 24,239 nodes for the default seed, far under the limit of 100,000.
+4. A subclass is a second label: a blend is `(:Product:Blend)`.
+5. A taxonomy concept is a `(:Concept {key, scheme, iri, labelEn, labelEs})` and reaches its parent
+   by `[:BROADER]`. The graph keeps no closure table, because `[:BROADER*0..]` walks the
+   hierarchy. Concepts are no ontology class, so they have no entry in the mapping, and `Concept`
+   and `BROADER` are reserved names.
+6. A label is the class's local name, a relationship type is the property's local name in upper
+   snake case and a property name is the datatype property's local name. The mapping writes
+   each one out, so this is a habit of the file and no check enforces it.
+7. A `Decimal` becomes a float, because Neo4j has no decimal type.
+8. Ten uniqueness constraints: on `code` for the nine classes keyed by one code, and on
+   `Concept.key`. `Certification` has none, because its key crosses the `HELD_BY` relationship.
+   Community refuses existence and type constraints.
+9. A rebuild makes the constraints first and then, in one write transaction, deletes the graph,
+   loads it and counts it. A count that differs from the rows raises, and the old graph stays.

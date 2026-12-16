@@ -62,7 +62,7 @@ strings end up in logs, traces and the model's context.
 
 - Tests mirror `src/`: the test for `src/semantic_lab/x/y.py` is `tests/x/test_y.py`. A reader
   finds a test from the code and the code from the test. A test for a planned layer sits in
-  that layer's future directory, as `tests/graph/` and `tests/agent/` do today.
+  that layer's future directory, as `tests/agent/` does today.
 - A module that holds only constants or type definitions (`seed/names.py`, `seed/planted.py`,
   `domain/errors.py`) needs no mirror test file, because the tests of the
   modules that use them cover them.

@@ -3,10 +3,10 @@
 semantic-lab is a learning repository: one invented domain (Cumbre Coffee, an importer and
 roaster) modelled four ways, as a taxonomy, an ontology, a knowledge graph in Neo4j and a
 semantic layer in Cube Core, with an agent on a local Ollama model that answers questions
-over them. Units 1 (the skeleton), 2 (the domain, the seed and the first questions) and 3 (the ontology,
-the SHACL shapes and the mapping) are built. The scorer of unit 7 is built ahead of its unit, with
-a tool that uses it to measure what a local model answers in plain SQL before any layer helps it.
-The design is
+over them. Units 1 (the skeleton), 2 (the domain, the seed and the first questions), 3 (the
+ontology, the SHACL shapes and the mapping) and 4 (the knowledge graph in Neo4j) are built. The
+scorer of unit 7 is built ahead of its unit, with a tool that uses it to measure what a local
+model answers in plain SQL before any layer helps it. The design is
 `docs/superpowers/specs/2026-11-16-semantic-lab-design.md` and the facts measured against the
 running services are in `docs/superpowers/specs/measured-facts.md`. Read `CODING_STANDARDS.md`
 before you write code.
@@ -25,16 +25,37 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   taxonomies from `ontology/taxonomy/`, generates the dataset and rebuilds the 17 Postgres
   tables in one transaction, then prints each table's row count. `--seed` changes the
   generator's seed and `--taxonomy-dir` the folder of `.ttl` files.
+- `uv run --env-file .env python -m semantic_lab.commands.graph` [writes]: rebuilds the graph in
+  Neo4j from the Postgres rows and the four taxonomies, so it needs a seeded Postgres and a
+  running Neo4j. It checks `ontology/` first, the Neo4j targets of the mapping included, and
+  reads the rows from Postgres in a read-only transaction. In Neo4j it drops every constraint the
+  schema does not name, of any kind, and creates the ten uniqueness constraints that are
+  missing, each in a transaction of its own. Then one write transaction deletes every node and
+  relationship in the database, loads the graph and counts it. When a count differs from the
+  one the rows call for, that transaction rolls back and the old graph stays, with the
+  constraints as they already are. The constraints come before the delete, so an old graph that
+  holds duplicate values under a constraint the schema newly names makes the rebuild fail until
+  that graph is removed. It prints each label and then each relationship type with its count,
+  each group sorted by name. `--ontology-dir` changes the folder of the files. It exits 0, 1 when
+  a file is refused or Postgres or Neo4j fails, or when the load's counts are off, and 2 on a
+  missing setting or a bad argument.
 - `uv run --env-file .env python -m semantic_lab.commands.questions` [read-only]: runs the
   reference SQL of each question in `questions/` in a read-only transaction and prints `ok`,
-  `DRIFT`, `MISSING` or `ERROR` for each. It exits 1 unless all are `ok`.
+  `DRIFT`, `MISSING` or `ERROR` for each. A question with a `cypher` field, the nine path
+  questions, also has its Cypher run in a read transaction once its SQL matches the stored
+  answer, so Neo4j has to be up and the graph rebuilt first. A Cypher that disagrees prints
+  `DRIFT <id>  cypher` and one that fails prints `ERROR <id>  cypher: <reason>`. It exits 1
+  unless all are `ok`.
 - `uv run --env-file .env python -m semantic_lab.commands.questions --write-expected` [writes]:
-  writes `questions/expected/<id>.json` from the database instead of checking it.
+  writes `questions/expected/<id>.json` from the database instead of checking it. It reads
+  Postgres alone and opens no Neo4j driver, though every setting still has to exist because the
+  settings load as a whole.
 - `uv run python -m semantic_lab.commands.ontology` [read-only]: runs four checks and prints one
   line each, always in this order, `ok` or `FAIL`: the taxonomy and the ontology against their
   shapes in `shapes.ttl`, the mapping against the ontology and the row types, and the first 200
-  orders exported as RDF against the data shapes. The shapes run first and report their
-  violations. When a loader then refuses the taxonomy or the ontology, its reason is the first
+  orders exported as RDF against the data shapes. The mapping line also judges the Neo4j target
+  of each entry and ends with the number of labels and relationship types they give. The shapes
+  run first and report their violations. When a loader then refuses the taxonomy or the ontology, its reason is the first
   problem under that check, as one `loader:` line, and the mapping line says `not run`. A
   `mapping.yaml` the reader refuses, a key written twice for example, makes the mapping line
   `not read` with the reader's reason, whatever the loaders said, and the two checks before it
@@ -78,8 +99,10 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   interrupted, the question files cannot be read or the `--out` file cannot be written,
   and 2 on a bad argument, a model named twice, a missing setting or an `--out` path that
   exists.
-  The runs behind the figures in `measured-facts.md` are in `questions/baseline/`, and the three
-  models there took about 40 minutes for both reply forms.
+  The runs behind the figures in `measured-facts.md` are in `questions/baseline/`. They were
+  made on 2026-12-09 over the 8 development questions of that day, and the three models took
+  about 40 minutes for both reply forms. The tool now asks the 14 development questions, so a
+  new run is no like-for-like repeat of those.
 - `uv run pytest -m db` [writes]: starts its own stack under the project name
   `semantic-lab-test` on ports 5441, 7475, 7688 and 4001, and removes it with its volumes
   when it ends. It reads `tests/stack.env` and never needs `.env`. Do not add `-n`. Only one `db`
@@ -99,11 +122,12 @@ later unit adds each one.
 src/semantic_lab/
   config.py        the settings and config.load
   pg.py            opens every Postgres connection, with a timeout and an error with no credential
+  bolt.py          opens every Neo4j driver, with a timeout and an error with no credential
   probes.py        one probe per service
   redaction.py     one detail line for an exception, with no credential in it
   domain/          records.py (the row types), taxonomy.py (Taxonomy), ontology.py (Ontology),
-                   mapping.py (Mapping and its checks), sample.py (first_orders), errors.py:
-                   standard library only
+                   mapping.py (Mapping and its checks), graph.py (GraphSchema and the check of
+                   the Neo4j targets), sample.py (first_orders), errors.py: standard library only
   rdf/             taxonomy.py, ontology.py and mapping.py read the files into the domain's types,
                    shacl.py validates a graph against the shapes, export.py turns the rows into RDF
                    through the mapping, turtle.py reads Turtle files
@@ -111,15 +135,17 @@ src/semantic_lab/
   evals/           questions.py (the question files), reference.py (runs a reference query) and
                    scorer.py (says whether an answer is the stored one)
   semantic/        token.py: the signed token Cube expects (the client is planned, unit 5)
-  commands/        smoke.py, seed.py, questions.py, ontology.py
-  graph/           planned, unit 4
+  graph/           query.py (read: Cypher in a read transaction with a timeout), statements.py (the
+                   Cypher texts, the ten constraints and the counts a load must hold), source.py
+                   (the rows read back from Postgres) and project.py (the rebuild)
+  commands/        smoke.py, seed.py, questions.py, ontology.py, graph.py
   agent/           planned, unit 6
 tests/             mirrors src/, plus guards/ (repository checks), support/ and stack.env
 cube/model/cubes/  healthcheck.yml, the one cube that lets the smoke probe see Cube answer
 compose.yaml       postgres, neo4j, cube
 ontology/taxonomy/ the four SKOS files: geo, process, flavour and category (70 concepts)
-ontology/          ontology.ttl (14 classes), shapes.ttl (SHACL) and mapping.yaml (Postgres targets)
-questions/         dev.toml (8 questions), heldout.toml (4), expected/, one JSON answer each, and
+ontology/          ontology.ttl (14 classes), shapes.ttl (SHACL) and mapping.yaml (Postgres and Neo4j targets)
+questions/         dev.toml (14 questions), heldout.toml (7), expected/, one JSON answer each, and
                    baseline/, the dated runs of the SQL baseline
 ```
 
@@ -129,15 +155,14 @@ questions/         dev.toml (8 questions), heldout.toml (4), expected/, one JSON
 `names.py` and `draw.py` for the planted facts, the names and the draws. The generator is pure:
 the same seed gives the same rows.
 
-A test for a planned layer sits in that layer's future directory. `tests/graph/` holds the
-Neo4j read-only check, which tests the driver and the container until `src/semantic_lab/graph/`
-exists, and `tests/agent/` holds the model tool-call check until `src/semantic_lab/agent/`
-exists.
+A test for a planned layer sits in that layer's future directory. `tests/agent/` holds the
+model tool-call check until `src/semantic_lab/agent/` exists.
 
 ## When the generator changes
 
 A change to the generator changes the rows, so it changes the pinned digest in
-`tests/seed/test_generate.py` and the stored answers in `questions/expected/`.
+`tests/seed/test_generate.py`, the stored answers in `questions/expected/` and the counts of the
+graph pinned in `tests/graph/test_statements.py` and `tests/graph/test_project_db.py`.
 `tests/evals/test_reference_answers.py` recomputes every stored answer in plain Python from the
 in-memory dataset, so it fails until the answers are produced again. A change to the concepts of
 a taxonomy (a leaf, a region or a process added, removed or renamed by key) changes the digest and
@@ -151,11 +176,15 @@ docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env u
 uv run --env-file tests/stack.env python -m semantic_lab.commands.smoke --no-model   # repeat until three ok lines
 uv run --env-file tests/stack.env python -m semantic_lab.commands.seed
 uv run --env-file tests/stack.env python -m semantic_lab.commands.questions --write-expected
+uv run --env-file tests/stack.env python -m semantic_lab.commands.graph
+uv run --env-file tests/stack.env python -m semantic_lab.commands.questions
 docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env down -v
 ```
 
-Then read each expected file and check it is plausible, copy the new digest from the failing
-test into `PINNED`, and run the test ladder. The files in `questions/baseline/` are dated
+The `graph` command rebuilds the graph from the new rows, and the last `questions` run checks
+the Cypher of the nine path questions against the answers just written. Then read each expected
+file and check it is plausible, copy the new digest from the failing test into `PINNED`, and run
+the test ladder. The files in `questions/baseline/` are dated
 records of what a model answered against the answers of their day, and nothing rewrites them.
 
 ## Test ladder

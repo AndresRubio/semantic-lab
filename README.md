@@ -11,28 +11,32 @@ and sells bags to cafés.
 
 ## Status
 
-Units 1 to 3 are built. `docker compose up -d` starts Postgres, Neo4j and Cube on the
+Units 1 to 4 are built. `docker compose up -d` starts Postgres, Neo4j and Cube on the
 development ports, and a smoke command checks that each one answers. A seeded generator
 produces the Cumbre Coffee dataset (15 cooperatives, 600 lots, 20,000 orders and 60,000 order
 lines), and `python -m semantic_lab.commands.seed` loads it into Postgres along with the four
-SKOS taxonomies in `ontology/taxonomy/`. Twelve questions in `questions/` (eight for
-development, four held out) each carry reference SQL and a stored answer, and
-`python -m semantic_lab.commands.questions` checks them against the database. The design is in
+SKOS taxonomies in `ontology/taxonomy/`. `python -m semantic_lab.commands.graph` rebuilds the
+same rows and concepts as a graph in Neo4j, 24,239 nodes and 90,879 relationships for the
+default seed. The 21 questions in `questions/` (14 for development, 7 held out) each carry
+reference SQL and a stored answer, and `python -m semantic_lab.commands.questions` checks them
+against the database. Nine are path questions, such as which customers received coffee from one
+lot, and each of those also carries a reference Cypher query that the same command runs
+against the graph and holds to the stored answer. The design is in
 [`docs/superpowers/specs/2026-11-16-semantic-lab-design.md`](docs/superpowers/specs/2026-11-16-semantic-lab-design.md),
 and what was measured against the running services is in
 [`docs/superpowers/specs/measured-facts.md`](docs/superpowers/specs/measured-facts.md).
 
 `ontology/` also holds `ontology.ttl` (14 classes and their properties), `shapes.ttl` (the SHACL
 shapes for the taxonomies, the ontology and the data) and `mapping.yaml`, which says which
-Postgres table and column each ontology term comes from. `python -m
-semantic_lab.commands.ontology` checks the three against each other and against the generator's
-rows exported as RDF, with no database.
+Postgres table and column, and which Neo4j label, relationship type or property, each ontology
+term comes from. `python -m semantic_lab.commands.ontology` checks the three against each
+other and against the generator's rows exported as RDF, with no database.
 
 The scorer of the evaluation is built ahead of its unit, and a first measurement uses it: see
 "A first result" below.
 
-Four units remain, from "Order of work" in the design: the knowledge graph (4), the semantic
-layer (5), the agent (6) and the evaluation (7).
+Three units remain, from "Order of work" in the design: the semantic layer (5), the agent (6)
+and the evaluation (7).
 
 ## Run it
 
@@ -43,14 +47,34 @@ cp .env.example .env
 docker compose up -d
 uv run --env-file .env python -m semantic_lab.commands.smoke --no-model
 uv run --env-file .env python -m semantic_lab.commands.seed
+uv run --env-file .env python -m semantic_lab.commands.graph
 uv run --env-file .env python -m semantic_lab.commands.questions
 uv run python -m semantic_lab.commands.ontology
 ```
 
 The smoke command prints one `ok` line for Postgres, Neo4j and Cube. Give the containers half
 a minute after `up` and run it again if one of them is not ready. The seed command prints the
-row count of each of the 17 tables. The questions command prints `ok` for each of the twelve
-stored answers. The ontology command prints four `ok` lines and needs no Docker at all.
+row count of each of the 17 tables. The graph command prints the count of each label and each
+relationship type it loaded. The questions command prints `ok` for each of the 21 stored
+answers, and for a path question only when its Cypher agrees as well, so run the graph command
+first. The ontology command prints four `ok` lines and needs no Docker at all.
+
+A path question is the same question asked of two stores. This one is in `questions/dev.toml`:
+
+```sql
+select distinct other.code as lot
+from lot l
+join lot other on other.shipment_code = l.shipment_code
+where l.code = 'L-0417' and other.code <> 'L-0417'
+```
+
+```cypher
+MATCH (:Lot {code: 'L-0417'})-[:SHIPPED_IN]->(:Shipment)<-[:SHIPPED_IN]-(other:Lot)
+WHERE other.code <> 'L-0417'
+RETURN other.code AS lot
+```
+
+Both return the six other lots of the shipment that carried lot L-0417.
 
 `docker compose down` stops the stack and keeps its data. [`AGENTS.md`](AGENTS.md) lists every
 command with what it writes.

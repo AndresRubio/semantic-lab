@@ -22,9 +22,12 @@ against `cubejs/cube:v1.8.26`.
 
 ## Neo4j Community and writes
 
-Neo4j Community refuses a write in a read transaction. `tests/graph/test_read_only_db.py`
-passes against `neo4j:2026.10.2-community`: the driver raises `ClientError` and no node is
-created.
+Neo4j Community refuses a write in a read transaction. On 2026-11-16 a test of the raw driver
+showed it: the driver raised `ClientError` and no node was created. That file was removed when
+`graph/query.read` arrived, and
+`tests/graph/test_query_db.py::test_a_write_in_a_read_transaction_fails` now holds the same fact
+against `neo4j:2026.10.2-community`: a `CREATE` sent through `read` raises `QueryError` and
+leaves no node.
 
 ## Cube Store
 
@@ -233,7 +236,9 @@ the runs it wrote: `questions/baseline/2026-12-09-fenced.jsonl` and
 development questions and the seeds 7, 8 and 9. A model gets the schema, the 70 concepts and one
 question, answers with one query and sees no error.
 
-A question counts for a model when its answer was right with every seed:
+A question counts for a model when its answer was right with every seed. The tool now asks the
+14 development questions of `questions/dev.toml`, the eight of that day and six path questions,
+so a new run is no like-for-like repeat of the runs in `questions/baseline/`:
 
 | Model | `--reply fenced` | `--reply json` | Median seconds for one answer, fenced |
 |---|---|---|---|
@@ -362,3 +367,89 @@ scorer learned to pair rows that a tolerance makes alike. None of the 144 runs w
 the expression. Scoring their rows again on 2026-12-10 gave every one of the 74 runs that have
 rows the outcome it records (a script run by hand, not kept), and the other 70 are errors from
 Postgres.
+
+## The graph (unit 4)
+
+Measured on 2026-12-16 on the same Mac, on the test stack (`semantic-lab-test`), never the
+development stack, with the default seed, `neo4j:2026.10.2-community` and driver 6.4.1. The stack
+was started with `docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env up -d`
+and the seed command ran once against it. The load average read 5.4 to 6.2 during the runs, so
+the times include some waiting for a CPU. Unless an entry names another source, a figure here is
+printed by `python -m semantic_lab.commands.graph` or read with `graph.query.read` in a short script
+that was not kept.
+
+- Rebuild time: `time uv run --env-file tests/stack.env python -m semantic_lab.commands.graph`
+  took 7.09 s of wall time (2.21 s of user time) on the empty graph. Three more runs over the
+  full graph, timed with `/usr/bin/time -p`, took 6.47 s, 4.95 s and 4.54 s. Each time covers
+  reading the files, reading the rows back from Postgres, the constraints and the load.
+- The graph holds 24,239 nodes and 90,879 relationships: `MATCH (n) RETURN count(n)` and
+  `MATCH ()-[r]->() RETURN count(r)` gave those figures after the fourth rebuild. The command
+  prints a node once under each of its labels, so its 13 label counts add up to 24,279, because
+  the 10 blends and the 30 single-lot products are also products. The first run printed `Concept`
+  70, `Cooperative` 15, `Certification` 12, `Farm` 120, `Shipment` 80, `Lot` 600, `Product` 40
+  (`Blend` 10, `SingleLotProduct` 30), `RoastBatch` 3,000, `Customer` 300, `Order` 20,000 and
+  `QualityIncident` 2. The relationships by type: `AFFECTS` 2, `BATCH_OF` 3,000, `BROADER` 58,
+  `CATEGORY` 40, `CONTAINS` 60,000, `FLAVOUR_NOTE` 81, `HARVESTED_FROM` 1,194, `HELD_BY` 12,
+  `IN_REGION` 15, `MEMBER_OF` 120, `ORIGIN_REGION` 30, `PLACED_BY` 20,000, `PROCESS` 600,
+  `PRODUCED_BY` 600, `ROASTED_FROM` 4,527 and `SHIPPED_IN` 600. `tests/graph/test_project_db.py`
+  pins every one of them.
+- Memory: `docker stats --no-stream` right after the first load showed Neo4j at 1.507 GiB,
+  Postgres at 37.19 MiB and Cube at 93.97 MiB. After three more rebuilds Neo4j stood at 1.705 GiB
+  and Postgres at 39.58 MiB. Neo4j was at 1.29 GiB with no data in the table above.
+- `SHOW CONSTRAINTS` listed 10 constraints, all `NODE_PROPERTY_UNIQUENESS`.
+- A rebuild over a graph that cannot take a constraint: with `farm_code` dropped by hand and two
+  `Farm` nodes with the code `F-DUP` created, the command exited 1 with
+  `graph: DatabaseError: {neo4j_code: Neo.DatabaseError.Schema.ConstraintCreationFailed} ...`
+  and the next run exited 0 once the two nodes were deleted. The constraints come before the
+  delete, so the failed run stopped before the load began, and the duplicates stay until someone
+  removes them. No test holds this case, and the steps were run by hand.
+- `python -m semantic_lab.commands.questions` printed 21 `ok` lines in 1.98 s of wall time, the
+  nine path questions with their Cypher included. `python -m semantic_lab.commands.ontology`
+  took 4.13 s, and its mapping line read `14 classes, 50 properties, 63 columns, 12 labels, 15
+  relationship types`. Each of the 64 entries of `mapping.yaml` has a `neo4j` target. With
+  `--full` the command took 1 minute 58.19 s of wall time on the branch `unit-4-graph` and its
+  data line read `666536 triples from 20000 orders`.
+- The mutation tool, `python -m tests.support.mutate_mapping`, took 87.03 s of processor time
+  (1 minute 27.83 s of wall time) and printed the same swap counts as on 2026-11-30: 1,191 refused
+  by the mapping check, 5 by the export, 26 by the data shapes and 3 unnoticed (`city` with
+  `country`, `destinationPort` with `originPort`, `pricePerKg` with `weightKg`). The Neo4j lines
+  raised the number of lines of the file to 200, and the tool printed `200 lines deleted: 198 by
+  the reader, 2 by the mapping check` and `200 lines repeated: 200 by the reader`, where the 136
+  lines of 2026-11-30 gave 134 and 2 and 136. No swap of two Neo4j targets was tried: the tool
+  swaps the Postgres targets only.
+
+Facts about the server that the design had left open. They come from a spike on 2026-12-15 and
+2026-12-16 whose scripts were not kept, and each entry says what holds it now:
+
+- A uniqueness constraint, `CREATE CONSTRAINT lot_code IF NOT EXISTS FOR (n:Lot) REQUIRE n.code
+  IS UNIQUE`, works on Community. The test `test_the_constraints_are_exactly_the_ten` holds the
+  ten the rebuild makes. A uniqueness constraint over two properties also worked, and no test
+  holds that.
+- An existence constraint (`IS NOT NULL`) and a type constraint (`IS :: STRING`) are refused on
+  Community with a `DatabaseError`, code `Neo.DatabaseError.Schema.ConstraintCreationFailed`. A
+  node key was not measured cleanly. No test holds these.
+- A constraint and a data write cannot share a transaction: the server answers
+  `Neo.ClientError.Transaction.ForbiddenDueToTransactionType`. No test tries it. The rebuild makes
+  each constraint in a transaction of its own because of it.
+- A unit subquery keeps its outer row when its `MATCH` finds nothing, and a plain `MATCH` after
+  `UNWIND` drops the row. The load writes each reference as `CALL (n, row) { MATCH ... CREATE ... }`,
+  and `test_a_value_that_is_none_leaves_out_its_relationship_or_property` holds that a product
+  with no origin region is still a node. The older `CALL { WITH n, row ... }` works with a
+  deprecation warning.
+- The driver refuses a `Decimal` parameter with `ValueError`, bare or inside a map. No test sends
+  one. `test_no_row_holds_a_decimal_or_a_value_the_driver_cannot_take` holds that no row of the
+  load carries one, and `test_the_amounts_of_2025_sum_to_the_figure_of_postgres` holds the sum of
+  60,000 amounts held as floats against 9,613,814.74 to within half a cent.
+- The driver takes a `datetime.date`, which Neo4j stores as a `DATE`, and returns a
+  `neo4j.time.Date`, whose `to_native()` gives a `datetime.date` back.
+  `test_a_date_becomes_a_native_date` and `test_lot_0417_holds_the_values_and_the_ends_of_its_row`
+  hold both directions.
+- `session.execute_read` with `unit_of_work(timeout=2)` stopped a cartesian product after about 3
+  s with `Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration` and left no query
+  running. `test_a_query_that_never_ends_is_stopped_by_the_timeout` holds that `read` stops a
+  query that never ends. `Session.run(query, parameters, timeout=2)` sets no timeout, because the
+  keyword becomes a query parameter, and no test holds that.
+- Without the constraints the same load took 484 s in the spike, of which `CONTAINS` took 478 s,
+  against 2.8 to 6.9 s over six runs with them. The constraint's index is what makes the `MATCH` on
+  `code` fast. That figure came from a script that is not in the repository, and the rebuild has
+  not been run without the constraints since.
