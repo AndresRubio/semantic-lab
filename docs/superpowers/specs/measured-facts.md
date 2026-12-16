@@ -307,15 +307,16 @@ in text, in a name or in a comment, which all run.
 The read-only transaction is no sandbox. The test stack connects as the role its container was
 created with, which is a superuser, and on 2026-12-10 the tool's own `run` returned the
 container's host name for `select pg_read_file('/etc/hostname')` and the start of the role's
-password hash for a query on `pg_authid`. A model's query can read whatever the server can, and
-its rows go into the file of runs. So the tool is for a throwaway stack, and a file of runs is
-read before it is committed. The read-only role the design gives `sql_query` belongs to unit 6.
+password hash for a query on `pg_authid` (called by hand, not kept). A model's query can read
+whatever the server can, and its rows go into the file of runs. So the tool is for a throwaway
+stack, and a file of runs is read before it is committed. The read-only role the design gives
+`sql_query` belongs to unit 6.
 
 The reading of a result stops at 201 rows, or at the row that takes it past 1,000,000
 characters: `select * from order_line, lot` is cut at 201 rows, and
 `select repeat('x', 400000) from generate_series(1, 300)` at 3. Before the second limit, 201
-rows of a million characters each came back in 1.5 seconds with the process at 459 MB. One row
-can still be as large as Postgres lets a row be.
+rows of a million characters each came back in 1.5 seconds with the process at 459 MB (a script
+run by hand, not kept). One row can still be as large as Postgres lets a row be.
 
 A number no float can hold comes back as its text and is scored wrong: an infinite numeric, a
 NaN, and `10::numeric ^ 5000`, which as a whole number has more digits than the 4,300 Python
@@ -325,15 +326,30 @@ query that ends its own connection, `select pg_terminate_backend(pg_backend_pid(
 would fail on the closed connection and be counted against its model.
 
 On 2026-12-15 the tool was run as a process against the test stack, once with
-`qwen2.5-coder:3b` and several times with a scripted server in the place of Ollama. The real
-model wrote the same 24 queries as on 2026-12-09, with the same outcome, rows and detail on
-every line. Four things the runs showed were changed that day. The last model of a run stayed
-in Ollama's memory after the tool ended, and now each model is asked to leave when its
-questions are asked. An interrupt printed a traceback of 80 lines and no summary, and now
-prints one line and the summary, with the line of a model whose runs were cut short marked
-so. A run that asked no model left an empty `--out` file that the next run refused, and now
-leaves none. An answer from Ollama that was JSON and no object stopped the run with a
-traceback, and is now the `model_error` of its run.
+`qwen2.5-coder:3b` and several times with a scripted server in the place of Ollama. The server
+and the scripts around it were not kept, and `.claude/skills/verify/SKILL.md` says how to
+build them again. The real model wrote the same 24 queries as on 2026-12-09, with the same
+outcome, rows and detail on every line. Seven things the runs showed were changed that day.
+The last model of a run stayed in Ollama's memory after the tool ended, and now each model is
+asked to leave when its questions are asked. An interrupt printed a traceback of 80 lines and
+no summary, and now prints one line and the summary. The summary of a run that lost its
+connection read like that of a whole run, and now the line of a model whose runs were cut
+short is marked so. A run that asked no model left an empty `--out` file that the next run
+refused, and now leaves none. An answer from Ollama that was JSON and no object stopped the
+run with a traceback, and is now the `model_error` of its run. A model named twice became one
+line of the summary with twice the runs, and is now refused before anything is asked. An
+`--out` path that is a folder was refused with the words `a run never adds to a file`, and the
+message now reads `a run writes a new file only`.
+
+The scripted queries were run again after those changes, in both reply forms: a second
+statement, `lo_create`, an infinite numeric, `10::numeric ^ 5000`, 120 million characters, a
+cross join, a semicolon in text and half a surrogate pair. Afterwards Postgres held no table
+`mine`, no large object and no session of the tool, and every one of the 48 lines written is
+strict JSON. An interrupt sent while `select pg_sleep(20)` was running in Postgres ended the
+tool in 0.2 seconds with exit 1, its one line and the summary. The request to unload the model
+was sent and no session was left. On 2026-12-16 the `--out` file was taken away while such a
+query slept and the tool was then interrupted: it printed `out: FileNotFoundError` in the place
+of the summary. Now a file that is gone is left gone, and the summary is printed.
 
 Until 2026-12-10 the tool also looked for a second statement itself, with a regular expression,
 before the query reached Postgres. It was wrong both ways: it refused the one statement
