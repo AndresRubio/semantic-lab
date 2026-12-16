@@ -289,11 +289,12 @@ Unit 4 built the first defence: `graph/query.read` runs Cypher in a read transac
 timeout, and the tool will call it. The refusal of `CALL` and `LOAD CSV` and the cut at 200 rows
 are still to build in unit 6.
 
-A read transaction also refused `CREATE CONSTRAINT`, `CREATE INDEX` and `CREATE USER` on
-2026-12-16, each with the code `Neo.ClientError.Statement.AccessMode`, so the first defence covers
-schema and user commands as well as data writes. The same commands ran in a write transaction.
-`SHOW USERS` ran in a read transaction and listed the user names. The measured facts have the
-details.
+On 2026-12-16 a read transaction also refused `CREATE CONSTRAINT`, `CREATE INDEX` and `CREATE
+USER` with the code `Neo.ClientError.Statement.AccessMode`, and `DROP CONSTRAINT` with the same
+message, so the first defence covers those schema and user commands as well as data writes. Tests
+hold these four, and that the three creates run in a write transaction. A throwaway run saw
+`CREATE DATABASE`, `ALTER USER` and `DROP USER` refused the same way, and `SHOW USERS` run in a
+read transaction, with no test. The measured facts have the details.
 
 ## Evaluation
 
@@ -359,11 +360,13 @@ the findings bear on later units:
    facts.
 3. Most of the wrong answers that ran were wrong about a rule no schema states: a certification
    with no end date still covers a harvest, honey includes its grades, and an order line counts
-   once however many of its flavour notes match. Unit 4 handled the first two in the graph: a
-   certification with no end date has no `validUntil`, and honey's grades are a walk over
-   `BROADER`. The graph stores no derived fact, and whether it should store that a
-   certification covers a lot (`COVERED_BY`) is the owner's decision after unit 5. Unit 5 writes
-   the rules in the semantic layer, and the same questions asked again are the comparison.
+   once however many of its flavour notes match. Unit 4 states none of the first two. The graph
+   leaves `validUntil` off an open-ended certification, as Postgres leaves it NULL, so a query
+   still has to treat a missing end date as open. It stores the hierarchy of the taxonomies as
+   `BROADER`, so honey and its grades are a walk over it, which a query still has to write. The
+   graph stores no derived fact, and whether it should store that a certification covers a lot
+   (`COVERED_BY`) is the owner's decision after unit 5. Unit 5 writes the rules in the semantic
+   layer, and the same questions asked again are the comparison.
 
 ## Tests
 

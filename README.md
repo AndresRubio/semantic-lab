@@ -99,11 +99,13 @@ and were wrong about rules the schema does not state. Asked how many lots of 202
 no end date. Asked for the margin by process, `gemma4` had washed right to the cent and honey
 at 544,752 euros where the answer is 2,074,016, because it left out the grades under honey.
 
-The graph of unit 4 handled two of those rules: a certification with no end date has no
-`validUntil`, and honey's grades are a walk over `BROADER`. It stores no derived fact, and the
-owner decides after unit 5 whether it should store that a certification covers a lot. The
-semantic layer of unit 5 writes the rules down, and the same questions will be asked again. Eight questions with one attempt each
-describe this question set and nothing wider. Every query each model wrote is in
+Unit 4 states neither rule. The graph leaves `validUntil` off an open-ended
+certification, as Postgres leaves it NULL, so a query still has to treat a missing end date as
+open. It stores the hierarchy of the taxonomies as `BROADER`, so honey and its grades are a walk
+over it, which a query still has to write. It stores no derived fact, and the owner decides after
+unit 5 whether it should store that a certification covers a lot. The semantic layer of unit 5
+writes the rules down, and the same questions will be asked again. Eight questions with one
+attempt each describe this question set and nothing wider. Every query each model wrote is in
 [`questions/baseline/`](questions/baseline/), and the full figures are in the
 [measured facts](docs/superpowers/specs/measured-facts.md). To run it yourself, with the stack
 seeded, Ollama up and a model pulled:

@@ -47,7 +47,7 @@ these through `read` raised `QueryError`, and the driver's own error had the cod
 - `DROP CONSTRAINT` on a constraint made for the test was refused in a read transaction with
   `Writing in read access mode not allowed`, and the constraint was still there afterwards.
 - `SHOW CONSTRAINTS`, `SHOW INDEXES` and `SHOW USERS` ran in a read transaction. `SHOW USERS`
-  listed the user names, `neo4j` alone on a fresh stack.
+  listed the user names, `neo4j` alone on a fresh stack. No test holds which names it listed.
 - Tests in `tests/graph/test_query_db.py` hold the first table and the drop:
   `test_a_schema_or_user_command_in_a_read_transaction_is_refused_for_the_access_mode`,
   `test_dropping_a_constraint_in_a_read_transaction_is_refused_and_it_stays` and

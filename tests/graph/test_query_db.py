@@ -104,8 +104,15 @@ def _write(driver: neo4j.Driver, cypher: str) -> None:
 
 
 def _clean_up(driver: neo4j.Driver) -> None:
+    """Try every drop, then raise the first error if any of them failed."""
+    first: Exception | None = None
     for cypher in CLEANUP:
-        _write(driver, cypher)
+        try:
+            _write(driver, cypher)
+        except Exception as error:
+            first = first or error
+    if first is not None:
+        raise first
 
 
 @pytest.mark.parametrize("kind", SCHEMA_AND_ADMINISTRATION)
@@ -127,6 +134,7 @@ def test_a_schema_or_user_command_in_a_read_transaction_is_refused_for_the_acces
         assert _schema_and_users(driver) == before
     finally:
         _clean_up(driver)
+    assert _schema_and_users(driver) == before
 
 
 def test_dropping_a_constraint_in_a_read_transaction_is_refused_and_it_stays(
@@ -147,7 +155,7 @@ def test_dropping_a_constraint_in_a_read_transaction_is_refused_and_it_stays(
 
 
 def test_the_refused_commands_are_valid_in_a_write_transaction(driver: neo4j.Driver) -> None:
-    """So the refusals above come from the access mode, not from a command the server rejects."""
+    """The refusals above come from the access mode: the server accepts these commands when written."""
     before = _schema_and_users(driver)
     try:
         for cypher, _database in SCHEMA_AND_ADMINISTRATION.values():

@@ -57,10 +57,10 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   orders exported as RDF against the data shapes. The mapping line also judges the Neo4j target
   of each entry and ends with the number of labels and relationship types they give. The shapes
   run first and report their violations. When a loader then refuses the taxonomy or the
-  ontology, its reason is the first problem under that check, as one `loader:` line, and the mapping line says `not run`. A
-  `mapping.yaml` the reader refuses, a key written twice for example, makes the mapping line
-  `not read` with the reader's reason, whatever the loaders said, and the two checks before it
-  still run. The mapping check also holds each column against its property: the column sits on
+  ontology, its reason is the first problem under that check, as one `loader:` line, and the
+  mapping line says `not run`. A `mapping.yaml` the reader refuses, a key written twice for
+  example, makes the mapping line `not read` with the reader's reason, whatever the loaders said,
+  and the two checks before it still run. The mapping check also holds each column against its property: the column sits on
   a table of the property's domain and holds exactly the Python type the range needs, so an
   integer column under an `xsd:decimal` property is refused. The data line says `not run`
   when the mapping line has problems. A Turtle file that cannot be parsed still stops the
@@ -204,8 +204,9 @@ CI runs one check the ladder leaves out: its `full` job runs the ontology comman
 on every pull request, because the suite validates only the first 200 orders.
 
 The test stack and the development stack together need about twice the memory of one
-(about 1.7 GiB for the development stack with no data loaded, and Neo4j alone at 1.705 GiB
-once the graph is loaded; see the measured facts), so stop the development stack with
+(about 1.7 GiB for the development stack with no data loaded, and Neo4j alone at 1.507 GiB
+after the first load of the graph and 1.705 GiB after three more rebuilds; see the measured
+facts), so stop the development stack with
 `docker compose down` first if the machine is tight.
 Other containers on this Mac, such as the two Postgres ones on 5433 and 5434, are not ours:
 leave them.
