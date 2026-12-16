@@ -1,0 +1,45 @@
+"""The one way to open a Neo4j driver: with a timeout, and with an error line that holds no
+credential."""
+
+import neo4j
+from neo4j.exceptions import ConfigurationError
+
+from semantic_lab import redaction
+
+CONNECT_TIMEOUT_SECONDS = 5
+
+
+class ConnectError(Exception):
+    """Why a driver could not be opened, as one line that holds no credential."""
+
+
+def connect(
+    uri: str, user: str, password: str, timeout: float = CONNECT_TIMEOUT_SECONDS
+) -> neo4j.Driver:
+    """A driver that has answered once, or raise `ConnectError`. The caller closes it.
+
+    An address the driver cannot parse fails with a message that quotes it, so that detail
+    quotes nothing. The cause is dropped from the chain for the same reason.
+    """
+    try:
+        driver = neo4j.GraphDatabase.driver(
+            uri,
+            auth=(user, password),
+            connection_timeout=timeout,
+            max_transaction_retry_time=0,
+        )
+    except (ConfigurationError, ValueError) as error:
+        raise ConnectError(redaction.unparsable_detail(error, "URI")) from None
+    except Exception as error:
+        raise ConnectError(detail(error, password)) from None
+    try:
+        driver.verify_connectivity()
+    except Exception as error:
+        driver.close()
+        raise ConnectError(detail(error, password)) from None
+    return driver
+
+
+def detail(error: Exception, password: str) -> str:
+    """The detail line of an error, with the password blanked."""
+    return redaction.detail(error, [password])
