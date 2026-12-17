@@ -3,13 +3,14 @@
 import json
 import math
 import tomllib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
 KINDS = ("metric", "path", "hierarchy", "mixed")
+MAX_PLACES = 6
 
 
 class QuestionError(Exception):
@@ -18,6 +19,15 @@ class QuestionError(Exception):
 
 class MissingAnswer(QuestionError):
     """A question whose stored answer file does not exist."""
+
+
+@dataclass(frozen=True)
+class CubeReference:
+    """A question's reference query in Cube, and how its result fills the question's columns."""
+
+    query: Mapping[str, object]  # sent to Cube as written
+    members: tuple[str, ...]  # the member that fills each column, in the columns' order
+    places: tuple[int | None, ...]  # the decimals a number is rounded to, None for no rounding
 
 
 @dataclass(frozen=True)
@@ -34,6 +44,8 @@ class Question:
     tolerance: tuple[float, ...]
     # The reference Cypher, for a question the graph answers.
     cypher: str | None = None
+    # The reference Cube query, for a question the semantic layer answers.
+    cube: CubeReference | None = None
 
 
 def _strings(raw: dict[str, object], field: str, label: str) -> tuple[str, ...]:
@@ -67,6 +79,56 @@ def _tolerance(raw: dict[str, object], columns: tuple[str, ...], label: str) -> 
     return tuple(float(table.get(name, 0.0)) for name in columns)
 
 
+def _places(table: object, columns: tuple[str, ...], label: str) -> tuple[int | None, ...]:
+    """The optional `places` table, as one value for each column in the columns' order."""
+    if not isinstance(table, dict):
+        raise QuestionError(f"question {label}: cube places must be a table of column = number")
+    for name, value in table.items():
+        if name not in columns:
+            raise QuestionError(f"question {label}: cube places column {name} is not in columns")
+        # A bool is an int in Python.
+        whole = isinstance(value, int) and not isinstance(value, bool)
+        if not whole or not 0 <= value <= MAX_PLACES:
+            raise QuestionError(
+                f"question {label}: cube places of {name} must be a whole number "
+                f"from 0 to {MAX_PLACES}"
+            )
+    return tuple(table.get(name) for name in columns)
+
+
+def _cube_query(query: object, label: str) -> dict[str, object]:
+    if not isinstance(query, dict):
+        raise QuestionError(f"question {label}: cube query must be a table")
+    named = False
+    for field in ("measures", "dimensions"):
+        value = query.get(field, [])
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise QuestionError(f"question {label}: cube query {field} must be a list of strings")
+        named = named or bool(value)
+    if not named:
+        raise QuestionError(f"question {label}: cube query names no measures and no dimensions")
+    return query
+
+
+def _cube(raw: dict[str, object], columns: tuple[str, ...], label: str) -> CubeReference | None:
+    """The optional `cube` table: the query, the member of each column and its places."""
+    if "cube" not in raw:
+        return None
+    table = raw["cube"]
+    if not isinstance(table, dict):
+        raise QuestionError(f"question {label}: cube must be a table")
+    members = table.get("members")
+    if not isinstance(members, list) or not all(isinstance(item, str) for item in members):
+        raise QuestionError(f"question {label}: cube members must be a list of strings")
+    if len(members) != len(columns):
+        raise QuestionError(
+            f"question {label}: cube members must name one member for each of the "
+            f"{len(columns)} columns"
+        )
+    places = _places(table.get("places", {}), columns, label)
+    return CubeReference(_cube_query(table.get("query"), label), tuple(members), places)
+
+
 def _build(raw: dict[str, object], position: int) -> Question:
     identifier = raw.get("id")
     if not isinstance(identifier, str) or not identifier:
@@ -96,6 +158,7 @@ def _build(raw: dict[str, object], position: int) -> Question:
         sql=_text(raw, "sql", identifier),
         tolerance=_tolerance(raw, columns, identifier),
         cypher=_text(raw, "cypher", identifier) if "cypher" in raw else None,
+        cube=_cube(raw, columns, identifier),
     )
 
 
@@ -151,5 +214,6 @@ def _json_value(value: object) -> object:
 
 def to_json_rows(rows: Iterable[Sequence[object]]) -> list[list[object]]:
     """Rows as JSON holds them: a whole Decimal is an int, another Decimal a float, a date its
-    ISO text. The reference queries round in SQL, so a Decimal here has at most 3 places."""
+    ISO text. The reference SQL rounds in the query and a Cube reference to its places, so a
+    Decimal here has a few places at most."""
     return [[_json_value(value) for value in row] for row in rows]

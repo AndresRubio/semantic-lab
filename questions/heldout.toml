@@ -2,6 +2,8 @@
 # `tolerance` says how far a number in a column may be from the stored one and still be right:
 # half a cent for euros and half a gram for kilograms. A number in a column it leaves out, a
 # count, has to be equal.
+# `[question.cube]` is the reference query in Cube: `members` names the member that fills
+# each column, and `places` the decimals a number is rounded to, half up, before it is compared.
 
 [[question]]
 id = "metric-revenue-by-country-2024-q4"
@@ -25,6 +27,15 @@ where o.ordered_on >= date '2024-10-01' and o.ordered_on < date '2025-01-01'
 group by country.key, country.label_en
 """
 
+[question.cube]
+members = ["origin_sales.country", "origin_sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["origin_sales.revenue"]
+dimensions = ["origin_sales.country"]
+timeDimensions = [{ dimension = "origin_sales.ordered_on", dateRange = ["2024-10-01", "2024-12-31"] }]
+
 [[question]]
 id = "metric-average-order-value-by-segment-2025"
 kind = "metric"
@@ -47,6 +58,15 @@ from (
 group by totals.segment
 """
 
+[question.cube]
+members = ["order_totals.segment", "order_totals.average_value"]
+places = { average_order_value = 2 }
+
+[question.cube.query]
+measures = ["order_totals.average_value"]
+dimensions = ["order_totals.segment"]
+timeDimensions = [{ dimension = "order_totals.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+
 [[question]]
 id = "hierarchy-kg-honey-process-2024"
 kind = "hierarchy"
@@ -65,6 +85,15 @@ join concept_closure cc on cc.descendant_key = l.process_key
 where o.ordered_on >= date '2024-01-01' and o.ordered_on < date '2025-01-01'
   and cc.ancestor_key = 'process.honey'
 """
+
+[question.cube]
+members = ["origin_sales.kg"]
+places = { kg = 3 }
+
+[question.cube.query]
+measures = ["origin_sales.kg"]
+timeDimensions = [{ dimension = "origin_sales.ordered_on", dateRange = ["2024-01-01", "2024-12-31"] }]
+filters = [{ member = "origin_sales.process_key", operator = "equals", values = ["process.honey"] }]
 
 [[question]]
 id = "hierarchy-revenue-floral-by-quarter-2025"
@@ -88,6 +117,16 @@ where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
   )
 group by 1
 """
+
+[question.cube]
+members = ["sales.quarter", "sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["sales.revenue"]
+dimensions = ["sales.quarter"]
+timeDimensions = [{ dimension = "sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+filters = [{ member = "sales.flavour_key", operator = "equals", values = ["flavour.floral"] }]
 
 [[question]]
 id = "path-customers-of-lot-0152"

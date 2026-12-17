@@ -2,6 +2,8 @@
 # `tolerance` says how far a number in a column may be from the stored one and still be right:
 # half a cent for euros and half a gram for kilograms. A number in a column it leaves out, a
 # count, has to be equal.
+# `[question.cube]` is the reference query in Cube: `members` names the member that fills
+# each column, and `places` the decimals a number is rounded to, half up, before it is compared.
 
 [[question]]
 id = "metric-revenue-by-country-2025"
@@ -25,6 +27,15 @@ where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
 group by country.key, country.label_en
 """
 
+[question.cube]
+members = ["origin_sales.country", "origin_sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["origin_sales.revenue"]
+dimensions = ["origin_sales.country"]
+timeDimensions = [{ dimension = "origin_sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+
 [[question]]
 id = "metric-revenue-by-quarter-2025"
 kind = "metric"
@@ -41,6 +52,15 @@ join sales_order o on o.code = ol.order_code
 where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
 group by 1
 """
+
+[question.cube]
+members = ["sales.quarter", "sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["sales.revenue"]
+dimensions = ["sales.quarter"]
+timeDimensions = [{ dimension = "sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
 
 [[question]]
 id = "metric-top-customers-kg-2025"
@@ -62,6 +82,17 @@ order by sum(ol.kg) desc, c.name
 limit 5
 """
 
+[question.cube]
+members = ["sales.customer", "sales.kg"]
+places = { kg = 3 }
+
+[question.cube.query]
+measures = ["sales.kg"]
+dimensions = ["sales.customer"]
+timeDimensions = [{ dimension = "sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+order = [["sales.kg", "desc"], ["sales.customer", "asc"]]
+limit = 5
+
 [[question]]
 id = "metric-orders-by-segment-2024"
 kind = "metric"
@@ -77,6 +108,14 @@ join customer c on c.code = o.customer_code
 where o.ordered_on >= date '2024-01-01' and o.ordered_on < date '2025-01-01'
 group by c.segment
 """
+
+[question.cube]
+members = ["order_totals.segment", "order_totals.orders"]
+
+[question.cube.query]
+measures = ["order_totals.orders"]
+dimensions = ["order_totals.segment"]
+timeDimensions = [{ dimension = "order_totals.ordered_on", dateRange = ["2024-01-01", "2024-12-31"] }]
 
 [[question]]
 id = "metric-organic-lots-2025"
@@ -99,6 +138,14 @@ where l.harvested_on >= date '2025-01-01' and l.harvested_on < date '2026-01-01'
   )
 """
 
+[question.cube]
+members = ["lot_supply.lots"]
+
+[question.cube.query]
+measures = ["lot_supply.lots"]
+timeDimensions = [{ dimension = "lot_supply.harvested_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+filters = [{ member = "lot_supply.organic_at_harvest", operator = "equals", values = ["true"] }]
+
 [[question]]
 id = "hierarchy-kg-fruity-2025"
 kind = "hierarchy"
@@ -119,6 +166,15 @@ where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
     where pf.product_code = ol.product_code and cc.ancestor_key = 'flavour.fruity'
   )
 """
+
+[question.cube]
+members = ["sales.kg"]
+places = { kg = 3 }
+
+[question.cube.query]
+measures = ["sales.kg"]
+timeDimensions = [{ dimension = "sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+filters = [{ member = "sales.flavour_key", operator = "equals", values = ["flavour.fruity"] }]
 
 [[question]]
 id = "hierarchy-revenue-by-continent-2025"
@@ -144,6 +200,15 @@ where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
 group by continent.key, continent.label_en
 """
 
+[question.cube]
+members = ["origin_sales.continent", "origin_sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["origin_sales.revenue"]
+dimensions = ["origin_sales.continent"]
+timeDimensions = [{ dimension = "origin_sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+
 [[question]]
 id = "hierarchy-margin-by-process-2025"
 kind = "hierarchy"
@@ -166,6 +231,16 @@ where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
   and grouped.key in ('process.washed', 'process.natural', 'process.honey')
 group by grouped.key, grouped.label_en
 """
+
+[question.cube]
+members = ["origin_sales.process", "origin_sales.margin"]
+places = { margin = 2 }
+
+[question.cube.query]
+measures = ["origin_sales.margin"]
+dimensions = ["origin_sales.process"]
+timeDimensions = [{ dimension = "origin_sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+filters = [{ member = "origin_sales.process_key", operator = "equals", values = ["process.washed", "process.natural", "process.honey"] }]
 
 [[question]]
 id = "path-customers-of-lot-0417"

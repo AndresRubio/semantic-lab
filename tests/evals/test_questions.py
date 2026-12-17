@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from semantic_lab.evals import questions
-from semantic_lab.evals.questions import MissingAnswer, Question, QuestionError
+from semantic_lab.evals.questions import CubeReference, MissingAnswer, Question, QuestionError
 
 VALID = """
 [[question]]
@@ -64,6 +64,106 @@ def test_load_reads_the_cypher_of_a_question(tmp_path: Path) -> None:
 
 def test_load_gives_none_for_a_question_with_no_cypher(tmp_path: Path) -> None:
     assert questions.load(write(tmp_path, VALID))[0].cypher is None
+
+
+TWO_COLUMNS = VALID.replace('columns = ["lots"]', 'columns = ["country", "revenue"]').replace(
+    'key = ["lots"]', 'key = ["country"]'
+)
+CUBE = """
+[question.cube]
+members = ["origin_sales.country", "origin_sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["origin_sales.revenue"]
+dimensions = ["origin_sales.country"]
+timeDimensions = [{ dimension = "origin_sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+"""
+
+
+def test_load_reads_a_cube_reference_with_its_places_in_the_columns_order(
+    tmp_path: Path,
+) -> None:
+    loaded = questions.load(write(tmp_path, TWO_COLUMNS + CUBE))
+
+    assert loaded[0].cube == CubeReference(
+        query={
+            "measures": ["origin_sales.revenue"],
+            "dimensions": ["origin_sales.country"],
+            "timeDimensions": [
+                {"dimension": "origin_sales.ordered_on", "dateRange": ["2025-01-01", "2025-12-31"]}
+            ],
+        },
+        members=("origin_sales.country", "origin_sales.revenue"),
+        places=(None, 2),
+    )
+
+
+def reference_of(tmp_path: Path, text: str) -> CubeReference:
+    reference = questions.load(write(tmp_path, text))[0].cube
+    assert reference is not None
+    return reference
+
+
+def test_a_cube_reference_needs_no_places(tmp_path: Path) -> None:
+    text = TWO_COLUMNS + CUBE.replace("places = { revenue = 2 }\n", "")
+
+    assert reference_of(tmp_path, text).places == (None, None)
+
+
+def test_a_cube_query_with_dimensions_alone_loads(tmp_path: Path) -> None:
+    text = TWO_COLUMNS + CUBE.replace('measures = ["origin_sales.revenue"]\n', "")
+
+    assert "measures" not in reference_of(tmp_path, text).query
+
+
+def test_load_gives_none_for_a_question_with_no_cube_reference(tmp_path: Path) -> None:
+    assert questions.load(write(tmp_path, VALID))[0].cube is None
+
+
+CUBE_CASES = {
+    "members of another length than columns": CUBE.replace(
+        'members = ["origin_sales.country", "origin_sales.revenue"]',
+        'members = ["origin_sales.revenue"]',
+    ),
+    "members that are no list of strings": CUBE.replace(
+        'members = ["origin_sales.country", "origin_sales.revenue"]', "members = [1, 2]"
+    ),
+    "no members": CUBE.replace(
+        'members = ["origin_sales.country", "origin_sales.revenue"]\n', ""
+    ),
+    "a places column that is no column": CUBE.replace("{ revenue = 2 }", "{ kg = 2 }"),
+    "places that are no table": CUBE.replace("{ revenue = 2 }", "2"),
+    "places above 6": CUBE.replace("{ revenue = 2 }", "{ revenue = 7 }"),
+    "places below 0": CUBE.replace("{ revenue = 2 }", "{ revenue = -1 }"),
+    "places that are a fraction": CUBE.replace("{ revenue = 2 }", "{ revenue = 2.0 }"),
+    "places that are true": CUBE.replace("{ revenue = 2 }", "{ revenue = true }"),
+    "places that are text": CUBE.replace("{ revenue = 2 }", '{ revenue = "2" }'),
+    "a query that is no table": CUBE.split("[question.cube.query]")[0]
+    + 'query = "select 1"\n',
+    "no query": CUBE.split("[question.cube.query]")[0],
+    "a query with no measures and no dimensions": CUBE.replace(
+        'measures = ["origin_sales.revenue"]\n', ""
+    ).replace('dimensions = ["origin_sales.country"]\n', ""),
+    "a query with empty measures and dimensions": CUBE.replace(
+        '["origin_sales.revenue"]\ndimensions', "[]\ndimensions"
+    ).replace('["origin_sales.country"]\ntime', "[]\ntime"),
+    "measures that are no list of strings": CUBE.replace(
+        'measures = ["origin_sales.revenue"]', 'measures = "origin_sales.revenue"'
+    ),
+}
+
+
+def test_load_refuses_a_cube_key_that_is_no_table(tmp_path: Path) -> None:
+    with pytest.raises(QuestionError, match="metric-one.*cube must be a table"):
+        questions.load(write(tmp_path, TWO_COLUMNS + 'cube = "origin_sales"\n'))
+
+
+@pytest.mark.parametrize("case", sorted(CUBE_CASES))
+def test_load_refuses_a_cube_reference_with(tmp_path: Path, case: str) -> None:
+    with pytest.raises(QuestionError, match="question metric-one: cube ") as raised:
+        questions.load(write(tmp_path, TWO_COLUMNS + CUBE_CASES[case]))
+    assert len(str(raised.value).splitlines()) == 1
 
 
 def test_kinds_are_the_four_the_design_names() -> None:
