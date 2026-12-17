@@ -8,7 +8,7 @@ import httpx
 
 from semantic_lab import bolt, pg, redaction
 from semantic_lab.config import Settings
-from semantic_lab.semantic import token
+from semantic_lab.semantic.client import Cube, ServiceError
 
 
 @dataclass(frozen=True)
@@ -45,20 +45,12 @@ def neo4j(uri: str, user: str, password: str, timeout: float = 5.0) -> Check:
 
 
 def cube(url: str, secret: str, client: httpx.Client, now: int) -> Check:
+    service = Cube(client, url, secret, clock=lambda: now)
     try:
-        ready = client.get(f"{url}/readyz")
-        if ready.status_code != 200:
-            return Check("cube", False, f"readyz: HTTP {ready.status_code}")
-        meta = client.get(
-            f"{url}/cubejs-api/v1/meta",
-            headers={"Authorization": token.sign(secret, now)},
-        )
-        if meta.status_code != 200:
-            return Check("cube", False, f"meta: HTTP {meta.status_code}")
-        body = meta.json()
-        cubes = body.get("cubes") if isinstance(body, dict) else None
-        if not isinstance(cubes, list):
-            return Check("cube", False, "meta: no cubes in the response")
+        service.ready()
+        cubes = service.meta()
+    except ServiceError as error:
+        return Check("cube", False, str(error))
     except Exception as error:
         return _failure("cube", error, [secret])
     return Check("cube", True, f"{len(cubes)} {'cube' if len(cubes) == 1 else 'cubes'}")

@@ -1,0 +1,177 @@
+"""The one module that speaks to Cube's REST API. The caller opens the HTTP client and passes
+it in, so this module never learns where the settings come from."""
+
+import re
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any
+
+import httpx
+
+from semantic_lab.semantic import token
+
+HTTP_TIMEOUT_SECONDS = 10.0  # one request; a command gives it to httpx.Client
+LOAD_TIMEOUT_SECONDS = 30.0  # how long load keeps asking while Cube says "Continue wait"
+PAUSE_SECONDS = 1.0  # between two requests of load while Cube says "Continue wait"
+
+CONTINUE_WAIT = "Continue wait"
+HIDDEN = "***"
+ANNOTATED = ("measures", "dimensions", "timeDimensions")
+# Postgres prints a number as digits with an optional fraction, and a float with an exponent.
+# Decimal alone would also take spaces, underscores, NaN and infinities.
+NUMBER = re.compile(r"-?\d+(\.\d+)?([eE][-+]?\d+)?")
+
+
+class QueryError(Exception):
+    """A query Cube refused, as one line."""
+
+
+class ServiceError(Exception):
+    """Cube did not answer as its API promises, as one line with no secret in it."""
+
+
+@dataclass(frozen=True)
+class Result:
+    rows: list[dict[str, object]]
+
+
+@dataclass(frozen=True)
+class Cube:
+    """Cube's REST API at `url`. Each request carries a token signed with `secret` for the
+    second `clock` gives, and `load` waits through `sleep` while Cube says "Continue wait"."""
+
+    http: httpx.Client
+    url: str
+    secret: str = field(repr=False)
+    clock: Callable[[], float] = time.time
+    sleep: Callable[[float], None] = time.sleep
+
+    def ready(self) -> bool:
+        """True when `/readyz` answers HTTP 200. Any other answer, or none, raises
+        `ServiceError` with the status or the failure, so a caller can say which it was."""
+        response = self._send("readyz", "GET", "/readyz", signed=False)
+        if response.status_code != 200:
+            raise ServiceError(f"readyz: HTTP {response.status_code}")
+        return True
+
+    def meta(self) -> list[dict[str, Any]]:
+        """The cubes and views of `/v1/meta`, as Cube gives them."""
+        response = self._send("meta", "GET", "/cubejs-api/v1/meta")
+        body = self._body("meta", response)
+        if response.status_code != 200:
+            raise self._failure("meta", response, body)
+        cubes = body.get("cubes") if isinstance(body, dict) else None
+        if not isinstance(cubes, list) or not all(isinstance(cube, dict) for cube in cubes):
+            raise ServiceError("meta: no cubes in the response")
+        return cubes
+
+    def load(self, query: Mapping[str, object], timeout: float = LOAD_TIMEOUT_SECONDS) -> Result:
+        """The rows of `query`, each a map from member to value. A member Cube annotates as a
+        number holds a `Decimal` with the digits Cube sent, or None.
+
+        Cube answers a query that runs long with "Continue wait", and the same request sent
+        again returns the rows once they are ready. `load` asks again until `timeout` seconds
+        have passed by `clock`. A query Cube refuses raises `QueryError`; any other failure
+        raises `ServiceError`."""
+        started = self.clock()
+        while True:
+            response = self._send("load", "POST", "/cubejs-api/v1/load", {"query": dict(query)})
+            body = self._body("load", response)
+            if response.status_code == 400 and isinstance(body, dict):
+                error = body.get("error")
+                if isinstance(error, str):
+                    raise QueryError(_line(error, self._hidden(response)))
+            if response.status_code != 200 or not isinstance(body, dict):
+                raise self._failure("load", response, body)
+            if body.get("error") == CONTINUE_WAIT:
+                if self.clock() - started >= timeout:
+                    raise ServiceError(
+                        f"load: Cube still said {CONTINUE_WAIT} after {timeout:g} s"
+                    )
+                self.sleep(PAUSE_SECONDS)
+                continue
+            return Result(self._rows(body, response))
+
+    def _send(
+        self, endpoint: str, method: str, path: str, body: object = None, signed: bool = True
+    ) -> httpx.Response:
+        """One request. Every way it can fail to get an answer raises `ServiceError`."""
+        authorization = token.sign(self.secret, int(self.clock())) if signed else ""
+        headers = {"Authorization": authorization} if signed else {}
+        try:
+            return self.http.request(method, f"{self.url}{path}", headers=headers, json=body)
+        except (httpx.HTTPError, httpx.InvalidURL) as error:
+            what = type(error).__name__
+            text = _line(str(error), (self.secret, authorization))
+            what = f"{what}: {text}" if text else what
+            raise ServiceError(f"{endpoint}: {what}") from None
+
+    def _body(self, endpoint: str, response: httpx.Response) -> object:
+        try:
+            return response.json()
+        except ValueError:
+            if response.status_code == 200:
+                raise ServiceError(f"{endpoint}: the response is no JSON") from None
+            return None
+
+    def _failure(self, endpoint: str, response: httpx.Response, body: object) -> ServiceError:
+        error = body.get("error") if isinstance(body, dict) else None
+        if response.status_code == 200:
+            if isinstance(error, str):
+                return ServiceError(f"{endpoint}: {_line(error, self._hidden(response))}")
+            return ServiceError(f"{endpoint}: no data in the response")
+        status = f"{endpoint}: HTTP {response.status_code}"
+        if isinstance(error, str) and error.strip():
+            return ServiceError(f"{status}: {_line(error, self._hidden(response))}")
+        return ServiceError(status)
+
+    def _rows(self, body: dict[str, object], response: httpx.Response) -> list[dict[str, object]]:
+        data = body.get("data")
+        if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+            raise self._failure("load", response, body)
+        types = _types(body.get("annotation"))
+        return [
+            {
+                member: _number(member, value) if types.get(member) == "number" else value
+                for member, value in row.items()
+            }
+            for row in data
+        ]
+
+    def _hidden(self, response: httpx.Response) -> tuple[str, ...]:
+        return (self.secret, response.request.headers.get("Authorization", ""))
+
+
+def _types(annotation: object) -> dict[str, object]:
+    """Each annotated member's type, from the sections of the reply's annotation."""
+    if not isinstance(annotation, dict):
+        raise ServiceError("load: no annotation in the response")
+    types: dict[str, object] = {}
+    for section in ANNOTATED:
+        members = annotation.get(section) or {}
+        if not isinstance(members, dict):
+            raise ServiceError(f"load: annotation {section} is no map")
+        for member, about in members.items():
+            types[member] = about.get("type") if isinstance(about, dict) else None
+    return types
+
+
+def _number(member: str, value: object) -> Decimal | None:
+    if value is None:
+        return None
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str) or not NUMBER.fullmatch(value):
+        raise ServiceError(f"load: {member} holds {value!r}, which is no number")
+    return Decimal(value)
+
+
+def _line(text: str, hidden: tuple[str, ...]) -> str:
+    """`text` on one line with every hidden value blanked. The blanking comes first, so a
+    secret that holds a line break is still found."""
+    for value in hidden:
+        if value:
+            text = text.replace(value, HIDDEN)
+    return " ".join(text.split())
