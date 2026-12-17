@@ -12,6 +12,7 @@ from rdflib import Graph
 from semantic_lab.domain.errors import (
     GenerationError,
     MappingError,
+    ModelError,
     OntologyError,
     TaxonomyError,
 )
@@ -20,12 +21,14 @@ from semantic_lab.domain.checks import mapping_problems
 from semantic_lab.domain.mapping import Mapping, NodeTarget, RelationshipTarget
 from semantic_lab.domain.ontology import NAMESPACE, Ontology
 from semantic_lab.domain.sample import first_orders
+from semantic_lab.domain.semantic import SemanticModel
 from semantic_lab.domain.taxonomy import Taxonomy
 from semantic_lab.rdf import export, shacl
 from semantic_lab.rdf.mapping import load_mapping
 from semantic_lab.rdf.ontology import ontology_graph, ontology_of
 from semantic_lab.rdf.taxonomy import taxonomy_graph, taxonomy_of
 from semantic_lab.seed.generate import DEFAULT_SEED, generate
+from semantic_lab.semantic.model import load_model
 
 SHOWN = 20
 DEFAULT_ORDERS = 200
@@ -54,6 +57,9 @@ def main(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
     parser.add_argument(
         "--ontology-dir", type=Path, default=Path("ontology"), help="the folder of the files"
     )
+    parser.add_argument(
+        "--cube-dir", type=Path, default=Path("cube/model"), help="the folder of the Cube model"
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="the generator seed")
     parser.add_argument(
         "--orders", type=count, default=DEFAULT_ORDERS, help="how many orders to export"
@@ -61,7 +67,9 @@ def main(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
     parser.add_argument("--full", action="store_true", help="export every order")
     args = parser.parse_args(argv)
     try:
-        checks = run_checks(args.ontology_dir, args.seed, None if args.full else args.orders)
+        checks = run_checks(
+            args.ontology_dir, args.cube_dir, args.seed, None if args.full else args.orders
+        )
     except (TaxonomyError, OntologyError, MappingError, GenerationError) as error:
         err.write(f"ontology: {' '.join(str(error).split())}\n")
         return 1
@@ -75,7 +83,9 @@ def main(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
     return 1 if any(check.problems for check in checks) else 0
 
 
-def run_checks(directory: Path, seed: int, orders: int | None) -> tuple[Check, ...]:
+def run_checks(
+    directory: Path, cube_directory: Path, seed: int, orders: int | None
+) -> tuple[Check, ...]:
     """The four checks. `orders` is the number to export, or None for every order."""
     taxonomy_data = taxonomy_graph(directory / "taxonomy")
     ontology_data = ontology_graph(directory / "ontology.ttl")
@@ -83,7 +93,9 @@ def run_checks(directory: Path, seed: int, orders: int | None) -> tuple[Check, .
 
     taxonomy_found, taxonomy = shapes_then_loader(taxonomy_data, shapes, taxonomy_of, TaxonomyError)
     ontology_found, ontology = shapes_then_loader(ontology_data, shapes, ontology_of, OntologyError)
-    mapping_found, mapping = mapping_check(directory / "mapping.yaml", taxonomy, ontology)
+    mapping_found, mapping = mapping_check(
+        directory / "mapping.yaml", cube_directory, taxonomy, ontology
+    )
 
     data_found = Check("data shapes", "not run", ("the mapping check failed",))
     if taxonomy is not None and ontology is not None and mapping is not None:
@@ -99,16 +111,27 @@ def run_checks(directory: Path, seed: int, orders: int | None) -> tuple[Check, .
 
 
 def mapping_check(
-    file: Path, taxonomy: Taxonomy | None, ontology: Ontology | None
+    file: Path, cube_directory: Path, taxonomy: Taxonomy | None, ontology: Ontology | None
 ) -> tuple[Check, Mapping | None]:
     """The mapping check, and the mapping when it has no problem.
 
-    The export trusts the mapping, so it only gets one that passed.
+    The check holds the mapping against the Cube model, so a model the reader refuses stops it
+    as a refused mapping file does, each with its reason. The export trusts the mapping, so it
+    only gets one that passed.
     """
+    unread: list[str] = []
+    mapping: Mapping | None = None
+    model: SemanticModel | None = None
     try:
         mapping = load_mapping(file)
     except MappingError as error:
-        return Check("mapping", "not read", (str(error),)), None
+        unread.append(str(error))
+    try:
+        model = load_model(cube_directory)
+    except ModelError as error:
+        unread.append(" ".join(str(error).split()))
+    if mapping is None or model is None:
+        return Check("mapping", "not read", tuple(unread)), None
     if taxonomy is None or ontology is None:
         absent = tuple(
             f"the {name} check failed"
@@ -120,9 +143,10 @@ def mapping_check(
     covered = (
         f"{len(mapping.classes)} classes, {len(mapping.properties)} properties, "
         f"{len(mapping.postgres_columns())} columns, "
-        f"{len(labels)} labels, {len(types)} relationship types"
+        f"{len(labels)} labels, {len(types)} relationship types, "
+        f"{len(model.members())} cube members"
     )
-    found = mapping_problems(mapping, ontology, taxonomy)
+    found = mapping_problems(mapping, ontology, taxonomy, model)
     return Check("mapping", covered, found), None if found else mapping
 
 

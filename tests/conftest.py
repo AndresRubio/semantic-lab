@@ -14,6 +14,7 @@ from semantic_lab.domain.graph import graph_schema
 from semantic_lab.domain.mapping import Mapping
 from semantic_lab.domain.records import Dataset
 from semantic_lab.domain.ontology import Ontology
+from semantic_lab.domain.semantic import SemanticModel
 from semantic_lab.domain.taxonomy import Taxonomy
 from semantic_lab.graph import project
 from semantic_lab.rdf.mapping import load_mapping
@@ -21,9 +22,11 @@ from semantic_lab.rdf.ontology import ontology_graph, ontology_of
 from semantic_lab.rdf.shacl import shapes_graph
 from semantic_lab.rdf.taxonomy import load_taxonomy
 from semantic_lab.seed import generate, load
+from semantic_lab.semantic.model import load_model
 from tests.support import envfile
 from tests.support.compose_env import without_lab_settings
 from tests.support.paths import (
+    CUBE_MODEL_DIRECTORY,
     MAPPING_FILE,
     ONTOLOGY_FILE,
     ROOT,
@@ -137,3 +140,8 @@ def shapes() -> Graph:
 @pytest.fixture(scope="session")
 def mapping() -> Mapping:
     return load_mapping(MAPPING_FILE)
+
+
+@pytest.fixture(scope="session")
+def model() -> SemanticModel:
+    return load_model(CUBE_MODEL_DIRECTORY)

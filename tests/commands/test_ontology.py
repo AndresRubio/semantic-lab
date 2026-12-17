@@ -11,6 +11,7 @@ from semantic_lab.domain.sample import first_orders
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 FOLDER = ROOT / "ontology"
+CUBE_FOLDER = ROOT / "cube" / "model"
 
 
 def run(*argv: str) -> tuple[int, str, str]:
@@ -22,6 +23,12 @@ def run(*argv: str) -> tuple[int, str, str]:
 def copy_folder(tmp_path: Path) -> Path:
     target = tmp_path / "ontology"
     shutil.copytree(FOLDER, target)
+    return target
+
+
+def copy_cube_folder(tmp_path: Path) -> Path:
+    target = tmp_path / "model"
+    shutil.copytree(CUBE_FOLDER, target)
     return target
 
 
@@ -80,12 +87,13 @@ def test_the_repository_folder_passes_all_four_checks() -> None:
     assert "from the first 20 orders" in lines[3]
 
 
-def test_the_mapping_line_of_the_repository_counts_its_labels_and_types() -> None:
+def test_the_mapping_line_of_the_repository_counts_its_labels_types_and_cube_members() -> None:
     _, out, _ = run("--orders", "0")
     mapping = blocks(out)[2]
     assert (mapping.status, mapping.problems) == ("ok", [])
     assert mapping.covered == (
-        "14 classes, 51 properties, 63 columns, 12 labels, 15 relationship types"
+        "14 classes, 51 properties, 63 columns, 12 labels, 15 relationship types, "
+        "41 cube members"
     )
 
 
@@ -458,3 +466,83 @@ def test_a_term_with_a_misspelt_type_fails_the_ontology_check(tmp_path: Path) ->
     problems = found["ontology shapes"].problems
     assert len(problems) == 1
     assert problems[0].startswith("https://semantic-lab.example/ontology#inRegion OrConstraint")
+
+
+WEIGHT_IRI = 'meta: {iri: "https://semantic-lab.example/ontology#weightKg"}'
+
+
+def run_on_broken_cube_copy(tmp_path: Path, file: str, old: str, new: str) -> dict[str, Block]:
+    """Apply one fault to a copy of the Cube model, run the command and return its four checks."""
+    folder = copy_cube_folder(tmp_path)
+    edit(folder / file, old, new)
+    code, out, err = run("--cube-dir", str(folder), "--orders", "5")
+    assert (code, err) == (1, "")
+    found = blocks(out)
+    assert [block.name for block in found] == NAMES
+    return {block.name: block for block in found}
+
+
+def test_a_cube_member_with_an_iri_that_is_no_term_fails_the_mapping_check_by_name(
+    tmp_path: Path,
+) -> None:
+    found = run_on_broken_cube_copy(
+        tmp_path,
+        "cubes/lots.yml",
+        WEIGHT_IRI,
+        'meta: {iri: "https://semantic-lab.example/ontology#weight"}',
+    )
+    assert status_of(found) == ["ok", "ok", "FAIL", "FAIL"]
+    assert found["mapping"].problems == [
+        "cube member lots.weight_kg carries https://semantic-lab.example/ontology#weight, "
+        "which is no term of the ontology"
+    ]
+    assert found["data shapes"][2:] == ("not run", ["the mapping check failed"])
+
+
+def test_a_cube_model_the_reader_refuses_makes_the_mapping_line_not_read(tmp_path: Path) -> None:
+    found = run_on_broken_cube_copy(
+        tmp_path, "cubes/lots.yml", "        type: sum\n        meta", "        meta"
+    )
+    assert status_of(found) == ["ok", "ok", "FAIL", "FAIL"]
+    assert found["mapping"].covered == "not read"
+    assert found["mapping"].problems == ["cubes/lots.yml: cube lots: measure weight_kg has no type"]
+    assert found["data shapes"][2:] == ("not run", ["the mapping check failed"])
+
+
+def test_a_missing_cube_folder_makes_the_mapping_line_not_read(tmp_path: Path) -> None:
+    code, out, err = run("--cube-dir", str(tmp_path / "nope"), "--orders", "5")
+    assert (code, err) == (1, "")
+    mapping = blocks(out)[2]
+    assert (mapping.status, mapping.covered, mapping.problems) == (
+        "FAIL",
+        "not read",
+        ["nope: is no folder"],
+    )
+
+
+def test_a_refused_mapping_and_a_refused_cube_model_each_give_their_reason(
+    tmp_path: Path,
+) -> None:
+    folder = copy_folder(tmp_path)
+    edit(folder / "mapping.yaml", *UNKNOWN_KEY[1:])
+    code, out, err = run(
+        "--ontology-dir", str(folder), "--cube-dir", str(tmp_path / "nope"), "--orders", "5"
+    )
+    assert (code, err) == (1, "")
+    mapping = blocks(out)[2]
+    assert mapping.covered == "not read"
+    assert [line.split(":")[0] for line in mapping.problems] == ["mapping.yaml", "nope"]
+
+
+def test_a_cube_model_the_reader_refuses_still_lets_the_first_two_checks_fail(
+    tmp_path: Path,
+) -> None:
+    folder = copy_folder(tmp_path)
+    edit(folder / NO_SPANISH_LABEL[0], *NO_SPANISH_LABEL[1:])
+    code, out, err = run(
+        "--ontology-dir", str(folder), "--cube-dir", str(tmp_path / "nope"), "--orders", "5"
+    )
+    assert (code, err) == (1, "")
+    found = {block.name: block for block in blocks(out)}
+    assert status_of(found) == ["FAIL", "ok", "FAIL", "FAIL"]
+    assert found["mapping"][2:] == ("not read", ["nope: is no folder"])

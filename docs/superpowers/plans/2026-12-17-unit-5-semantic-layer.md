@@ -149,8 +149,10 @@ The design leaves these to the builder. The owner can overturn any of them in re
    existing term, and gets no term of its own in this unit, because a term for "a
    certification covers a lot" is the same decision as `COVERED_BY`.
 5. A class's Cube members are its count measures and its primary-key dimensions. An object
-   property's members are dimensions. A datatype property's members are anything but a count.
-   The check enforces this.
+   property's members are dimensions, a primary key included, so the synthetic keys of
+   `product_flavours`, `process_groups` and `regions` carry the property they stand for. A
+   datatype property's members are measures other than a count and dimensions that are no
+   primary key. The check enforces this.
 6. The reference Cube query of a question is a TOML table, sent to Cube as written, with the
    member that fills each column and the decimals a number column is rounded to. The check
    rounds half up in `Decimal` and then compares as the SQL check does, row for row.
@@ -560,8 +562,8 @@ def mapping_problems(
 - [ ] **Step 1: write the failing check tests**, one fault each, on a small model and
   mapping: a member with no `meta.iri`; an IRI that is no term of the ontology; a member whose
   IRI's entry does not list it; an entry that lists a member no cube has; a member listed
-  under a term other than its IRI; a count measure or a primary key under a property; a sum
-  under a class; a measure under an object property; a view part whose path names a cube that
+  under a term other than its IRI; a count measure under any property, and a primary key under
+  a datatype property; a sum under a class; a measure under an object property; a view part whose path names a cube that
   does not exist or follows no join; a view that includes a member its cube does not have; two
   members of one view under one alias; a cube with no primary key or with two. The
   repository's files give no line.

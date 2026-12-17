@@ -1,3 +1,4 @@
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ from semantic_lab.commands import ontology as command
 from semantic_lab.domain.mapping import Mapping
 from semantic_lab.domain.ontology import Ontology
 from semantic_lab.domain.records import Dataset
+from semantic_lab.domain.semantic import SemanticModel
 from semantic_lab.domain.sample import first_orders
 from semantic_lab.domain.taxonomy import Taxonomy
 from tests.support import mutate_mapping
@@ -17,8 +19,10 @@ LINES = MAPPING_FILE.read_text(encoding="utf-8").splitlines()
 
 
 @pytest.fixture(scope="module")
-def world(taxonomy: Taxonomy, ontology: Ontology, shapes: Graph, dataset: Dataset) -> World:
-    return mutate_mapping.world_of(taxonomy, ontology, shapes, dataset)
+def world(
+    taxonomy: Taxonomy, ontology: Ontology, shapes: Graph, dataset: Dataset, model: SemanticModel
+) -> World:
+    return mutate_mapping.world_of(taxonomy, ontology, shapes, dataset, model)
 
 
 def test_the_sample_is_the_orders_the_command_exports_by_default(
@@ -44,6 +48,17 @@ def test_a_swap_is_refused_by_the_first_check_that_notices_it(
 ) -> None:
     swapped = mutate_mapping.swapped(mapping, one, other)
     assert mutate_mapping.refused_by(swapped, world) == check
+
+
+def test_a_cube_member_no_entry_lists_is_refused_by_the_mapping_check(
+    world: World, mapping: Mapping
+) -> None:
+    classes = tuple(
+        dataclasses.replace(entry, cube=()) if entry.iri.endswith("#Cooperative") else entry
+        for entry in mapping.classes
+    )
+    broken = dataclasses.replace(mapping, classes=classes)
+    assert mutate_mapping.refused_by(broken, world) == "the mapping check"
 
 
 def test_the_swaps_are_every_pair_of_mapped_properties_once(mapping: Mapping) -> None:
