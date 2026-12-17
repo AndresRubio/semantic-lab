@@ -316,6 +316,12 @@ sl:kg a owl:DatatypeProperty ;
     rdfs:label "kg"@en, "kg"@es ;
     rdfs:comment "The kilograms of coffee on an order line."@en .
 
+sl:margin a owl:DatatypeProperty ;
+    rdfs:domain sl:OrderLine ;
+    rdfs:range xsd:decimal ;
+    rdfs:label "margin"@en, "margen"@es ;
+    rdfs:comment "The amount of an order line less its kilograms times the cost per kilogram of its batch. No table stores it."@en .
+
 sl:validFrom a owl:DatatypeProperty ;
     rdfs:domain sl:Certification ;
     rdfs:range xsd:date ;

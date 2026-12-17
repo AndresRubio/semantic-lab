@@ -2,10 +2,12 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from rdflib import RDFS, Literal, URIRef
 
 from semantic_lab.domain.errors import OntologyError
-from semantic_lab.domain.ontology import CONCEPT, NAMESPACE as SL, Ontology
+from semantic_lab.domain.ontology import CONCEPT, NAMESPACE as SL, Ontology, Property
 from semantic_lab.rdf.ontology import ontology_graph, ontology_of
+from tests.support.paths import ONTOLOGY_FILE
 
 XSD = "http://www.w3.org/2001/XMLSchema#"
 HEAD = f"""@prefix owl: <http://www.w3.org/2002/07/owl#> .
@@ -64,9 +66,18 @@ def test_a_missing_file_is_refused(tmp_path: Path) -> None:
         ontology_graph(tmp_path / "nope.ttl")
 
 
-def test_the_file_holds_14_classes_and_50_properties(ontology: Ontology) -> None:
+def test_the_file_holds_14_classes_and_51_properties(ontology: Ontology) -> None:
     assert len(ontology.classes) == 14
-    assert Counter(p.kind for p in ontology.properties) == {"object": 18, "datatype": 32}
+    assert Counter(p.kind for p in ontology.properties) == {"object": 18, "datatype": 33}
+
+
+def test_the_margin_is_a_decimal_of_an_order_line_with_two_labels(ontology: Ontology) -> None:
+    # tests/guards/test_shapes.py holds the whole file, the margin included, against its shapes.
+    assert ontology.property_of(SL + "margin") == Property(
+        SL + "margin", "datatype", SL + "OrderLine", XSD + "decimal"
+    )
+    labels = set(ontology_graph(ONTOLOGY_FILE).objects(URIRef(SL + "margin"), RDFS.label))
+    assert labels == {Literal("margin", lang="en"), Literal("margen", lang="es")}
 
 
 def test_the_two_subclasses(ontology: Ontology) -> None:

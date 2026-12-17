@@ -35,6 +35,8 @@ def test_the_sample_is_the_orders_the_command_exports_by_default(
         ("process", "variety", "the export"),
         ("amount", "unitPrice", "the data shapes"),
         ("city", "country", None),
+        ("amount", "margin", "the mapping check"),
+        ("margin", "sells", "the mapping check"),
     ],
 )
 def test_a_swap_is_refused_by_the_first_check_that_notices_it(

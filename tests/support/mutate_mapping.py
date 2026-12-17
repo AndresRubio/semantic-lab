@@ -104,7 +104,12 @@ def pairs(mapping: Mapping) -> list[tuple[str, str]]:
 
 
 def swapped(mapping: Mapping, one: str, other: str) -> Mapping:
-    """The mapping with the Postgres targets of two properties exchanged."""
+    """The mapping with the Postgres targets of two properties exchanged.
+
+    A property with `postgres: none` has no Postgres target to give, so a swap with it moves the
+    other's columns or link to it and leaves the other with none. The Neo4j and Cube targets stay
+    where they were.
+    """
     entries = {entry.iri.removeprefix(NAMESPACE): entry for entry in mapping.properties}
     first, second = entries[one], entries[other]
     entries[one] = replace(first, columns=second.columns, link=second.link)

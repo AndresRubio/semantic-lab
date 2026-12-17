@@ -85,7 +85,7 @@ def test_the_mapping_line_of_the_repository_counts_its_labels_and_types() -> Non
     mapping = blocks(out)[2]
     assert (mapping.status, mapping.problems) == ("ok", [])
     assert mapping.covered == (
-        "14 classes, 50 properties, 63 columns, 12 labels, 15 relationship types"
+        "14 classes, 51 properties, 63 columns, 12 labels, 15 relationship types"
     )
 
 

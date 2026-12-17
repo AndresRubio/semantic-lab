@@ -206,6 +206,19 @@ def column_of(name: str, column: str) -> Edit:
     return edit
 
 
+def no_postgres(name: str) -> Edit:
+    """Take the Postgres target of a property away, found by its local name: `postgres: none`."""
+
+    def edit(mapping: Mapping, ontology: Ontology) -> tuple[Mapping, Ontology]:
+        properties = tuple(
+            dataclasses.replace(e, columns=(), link=None) if e.iri == term(name) else e
+            for e in mapping.properties
+        )
+        return dataclasses.replace(mapping, properties=properties), ontology
+
+    return edit
+
+
 def link_column(name: str, *, source: str | None = None, target: str | None = None) -> Edit:
     """Replace the source or the target column of a link property, found by its local name."""
 
@@ -358,6 +371,13 @@ FAULTS: dict[str, tuple[Edit, tuple[str, ...]]] = {
         ontology_property("memberOf", range="Shipment"),
         ("memberOf", "Shipment"),
     ),
+    "a property target on a property with no Postgres target": (
+        target("margin", PropertyTarget("margin")),
+        ("margin", "no Postgres target"),
+    ),
+    "a column property that loses its Postgres target": (no_postgres("weightKg"), ("weightKg",)),
+    "a reference that loses its Postgres target": (no_postgres("producedBy"), ("producedBy",)),
+    "a link that loses its Postgres target": (no_postgres("harvestedFrom"), ("harvestedFrom",)),
 }
 
 
@@ -443,7 +463,7 @@ def test_problems_never_raises_when_two_targets_are_exchanged(
     mapping: Mapping, ontology: Ontology
 ) -> None:
     pairs = mutate_mapping.pairs(mapping)
-    assert len(pairs) == 1225
+    assert len(pairs) == 1275
     for one, other in pairs:
         found = problems(exchanged(mapping, one, other), ontology)
         assert all(isinstance(line, str) for line in found)
