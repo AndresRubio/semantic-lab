@@ -12,3 +12,7 @@ class OntologyError(Exception):
 
 class MappingError(Exception):
     """The mapping file is malformed or cannot be applied."""
+
+
+class ModelError(Exception):
+    """A Cube model file is malformed or uses a form the reader does not read."""

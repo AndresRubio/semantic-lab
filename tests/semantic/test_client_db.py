@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from semantic_lab.config import Settings
+from semantic_lab.domain.ontology import NAMESPACE
 from semantic_lab.semantic.client import (
     HTTP_TIMEOUT_SECONDS,
     Cube,
@@ -24,8 +25,8 @@ def http() -> Iterator[httpx.Client]:
 def test_meta_returns_each_members_meta(stack: Settings, http: httpx.Client) -> None:
     cubes = {cube["name"]: cube for cube in Cube(http, stack.cube_url, stack.cube_secret).meta()}
 
-    measures = {m["name"]: m for m in cubes["healthcheck"]["measures"]}
-    assert measures["healthcheck.rows"]["meta"] == {"iri": "urn:semantic-lab:healthcheck"}
+    measures = {m["name"]: m for m in cubes["orders"]["measures"]}
+    assert measures["orders.count"]["meta"] == {"iri": NAMESPACE + "Order"}
 
 
 @pytest.mark.db
@@ -40,15 +41,13 @@ def test_a_token_signed_with_another_secret_is_refused_with_http_403(
 
 
 @pytest.mark.db
-def test_load_gives_the_count_of_the_healthcheck_cube_as_a_decimal(
-    stack: Settings, http: httpx.Client
+def test_load_gives_the_count_of_the_orders_as_a_decimal(
+    seeded: Settings, http: httpx.Client
 ) -> None:
-    result = Cube(http, stack.cube_url, stack.cube_secret).load(
-        {"measures": ["healthcheck.rows"]}
-    )
+    result = Cube(http, seeded.cube_url, seeded.cube_secret).load({"measures": ["orders.count"]})
 
-    assert result == Result([{"healthcheck.rows": Decimal(1)}])
-    assert isinstance(result.rows[0]["healthcheck.rows"], Decimal)
+    assert result == Result([{"orders.count": Decimal(20_000)}])
+    assert isinstance(result.rows[0]["orders.count"], Decimal)
 
 
 @pytest.mark.db

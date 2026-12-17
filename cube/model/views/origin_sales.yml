@@ -1,0 +1,21 @@
+views:
+  - name: origin_sales
+    description: The sales attributed to lots by their shares, with each lot's process, cooperative and origin.
+    cubes:
+      - join_path: line_lots
+        includes: [revenue, kg, margin]
+      - join_path: line_lots.orders
+        includes: [ordered_on, quarter]
+      - join_path: line_lots.lots
+        includes:
+          - {name: code, alias: lot}
+          - organic_at_harvest
+      - join_path: line_lots.lots.process_groups
+        includes:
+          - {name: group_key, alias: process_key}
+          - {name: group, alias: process}
+      - join_path: line_lots.lots.cooperatives
+        includes:
+          - {name: name, alias: cooperative}
+      - join_path: line_lots.lots.cooperatives.regions
+        includes: [region, country, continent]

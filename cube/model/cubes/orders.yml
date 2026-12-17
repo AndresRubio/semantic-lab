@@ -1,0 +1,40 @@
+cubes:
+  - name: orders
+    description: The sales orders, each placed by one customer on one date.
+    sql_table: sales_order
+    joins:
+      - name: customers
+        relationship: many_to_one
+        sql: "{CUBE}.customer_code = {customers}.code"
+    dimensions:
+      - name: code
+        description: The order's code.
+        sql: code
+        type: string
+        primary_key: true
+        meta: {iri: "https://semantic-lab.example/ontology#Order"}
+      - name: ordered_on
+        description: The date the order was placed.
+        sql: "{CUBE}.ordered_on::timestamp"
+        type: time
+        meta: {iri: "https://semantic-lab.example/ontology#orderedOn"}
+      - name: quarter
+        description: The quarter the order was placed in, written as 2025-Q1.
+        sql: "to_char({CUBE}.ordered_on, 'YYYY-\"Q\"Q')"
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#orderedOn"}
+      - name: value
+        description: The order's value, the sum of its lines' amounts in euros.
+        sql: "(select sum(line.amount) from order_line line where line.order_code = {CUBE}.code)"
+        type: number
+        meta: {iri: "https://semantic-lab.example/ontology#amount"}
+    measures:
+      - name: count
+        description: The number of orders.
+        type: count
+        meta: {iri: "https://semantic-lab.example/ontology#Order"}
+      - name: average_value
+        description: The average of the orders' values, in euros.
+        sql: "{CUBE.value}"
+        type: avg
+        meta: {iri: "https://semantic-lab.example/ontology#amount"}

@@ -1,0 +1,20 @@
+views:
+  - name: lot_supply
+    description: The lots of green coffee with their harvest, their process, their cooperative and their origin.
+    cubes:
+      - join_path: lots
+        includes:
+          - {name: count, alias: lots}
+          - weight_kg
+          - harvested_on
+          - organic_at_harvest
+          - {name: code, alias: lot}
+      - join_path: lots.process_groups
+        includes:
+          - {name: group_key, alias: process_key}
+          - {name: group, alias: process}
+      - join_path: lots.cooperatives
+        includes:
+          - {name: name, alias: cooperative}
+      - join_path: lots.cooperatives.regions
+        includes: [region, country, continent]

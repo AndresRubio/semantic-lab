@@ -1,0 +1,28 @@
+cubes:
+  - name: product_flavours
+    description: Each product with each flavour note it has and every note above that one in the flavour taxonomy.
+    # A product with the note flavour.raspberry gets a row for it and one for each note above
+    # it, flavour.berry and flavour.fruity among them, so a filter on a broad note takes every
+    # product with a note under it.
+    sql: >
+      select note.product_code, closure.ancestor_key as flavour_key, above.label_en as flavour
+      from product_flavour note
+      join concept_closure closure on closure.descendant_key = note.flavour_key
+      join concept above on above.key = closure.ancestor_key
+    dimensions:
+      - name: id
+        description: The product's code and the flavour note's key together.
+        sql: "{CUBE}.product_code || '/' || {CUBE}.flavour_key"
+        type: string
+        primary_key: true
+        meta: {iri: "https://semantic-lab.example/ontology#flavourNote"}
+      - name: flavour_key
+        description: The key of a flavour note the product has or a note above it, such as flavour.fruity.
+        sql: flavour_key
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#flavourNote"}
+      - name: flavour
+        description: The English name of a flavour note the product has or a note above it.
+        sql: flavour
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#flavourNote"}

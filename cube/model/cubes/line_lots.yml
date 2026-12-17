@@ -1,0 +1,44 @@
+cubes:
+  - name: line_lots
+    description: Each order line split over the lots of its roast batch by their shares.
+    # A line whose batch was roasted from two lots, at shares 0.6 and 0.4, gives two rows, and
+    # each row holds that share of the line's amount, kilograms and margin. The margin of a
+    # line is its amount less its kilograms times its batch's cost per kilogram.
+    sql: >
+      select line.order_code, line.line_no, component.lot_code,
+             line.amount * component.share as amount,
+             line.kg * component.share as kg,
+             (line.amount - line.kg * batch.cost_per_kg) * component.share as margin
+      from order_line line
+      join roast_batch batch on batch.code = line.roast_batch_code
+      join roast_batch_lot component on component.roast_batch_code = line.roast_batch_code
+    joins:
+      - name: orders
+        relationship: many_to_one
+        sql: "{CUBE}.order_code = {orders}.code"
+      - name: lots
+        relationship: many_to_one
+        sql: "{CUBE}.lot_code = {lots}.code"
+    dimensions:
+      - name: id
+        description: The order line and the lot it is attributed to, as order code, line number and lot code.
+        sql: "{CUBE}.order_code || '/' || {CUBE}.line_no || '/' || {CUBE}.lot_code"
+        type: string
+        primary_key: true
+        meta: {iri: "https://semantic-lab.example/ontology#OrderLine"}
+    measures:
+      - name: revenue
+        description: The order lines' amounts attributed to lots by their shares, in euros.
+        sql: amount
+        type: sum
+        meta: {iri: "https://semantic-lab.example/ontology#amount"}
+      - name: kg
+        description: The kilograms the order lines sold, attributed to lots by their shares.
+        sql: kg
+        type: sum
+        meta: {iri: "https://semantic-lab.example/ontology#kg"}
+      - name: margin
+        description: The order lines' amounts less their roasting cost, attributed to lots by their shares, in euros.
+        sql: margin
+        type: sum
+        meta: {iri: "https://semantic-lab.example/ontology#margin"}

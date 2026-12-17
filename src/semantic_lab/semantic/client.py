@@ -12,8 +12,11 @@ import httpx
 
 from semantic_lab.semantic import token
 
-HTTP_TIMEOUT_SECONDS = 10.0  # one request; a command gives it to httpx.Client
-LOAD_TIMEOUT_SECONDS = 30.0  # how long load keeps asking while Cube says "Continue wait"
+# One request; a command gives it to httpx.Client. It must be longer than the time Cube holds a
+# request before it answers "Continue wait" (13.8 s measured in the spike of 2026-12-17), or a
+# slow query ends as a timeout before Cube asks the client to wait.
+HTTP_TIMEOUT_SECONDS = 20.0
+LOAD_TIMEOUT_SECONDS = 60.0  # how long load keeps asking while Cube says "Continue wait"
 PAUSE_SECONDS = 1.0  # between two requests of load while Cube says "Continue wait"
 
 CONTINUE_WAIT = "Continue wait"

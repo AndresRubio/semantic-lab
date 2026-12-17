@@ -9,7 +9,7 @@ ALLOWED: dict[str, set[str]] = {
     "seed": {"domain"},
     "evals": {"domain"},
     "graph": {"domain"},
-    "semantic": set(),
+    "semantic": {"domain"},
 }
 
 

@@ -53,7 +53,14 @@ def cube(url: str, secret: str, client: httpx.Client, now: int) -> Check:
         return Check("cube", False, str(error))
     except Exception as error:
         return _failure("cube", error, [secret])
-    return Check("cube", True, f"{len(cubes)} {'cube' if len(cubes) == 1 else 'cubes'}")
+    # /meta lists cubes and views in one array, and names a view by its type.
+    views = sum(1 for entry in cubes if entry.get("type") == "view")
+    detail = _count(len(cubes) - views, "cube")
+    return Check("cube", True, f"{detail}, {_count(views, 'view')}" if views else detail)
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun if number == 1 else noun + 's'}"
 
 
 def ollama(url: str, model: str, client: httpx.Client) -> Check:

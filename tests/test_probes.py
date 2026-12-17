@@ -146,6 +146,13 @@ def test_cube_with_no_cubes_reads_plural():
     assert check == probes.Check("cube", True, "0 cubes")
 
 
+def test_cube_counts_the_views_apart_from_the_cubes():
+    entries = [{"type": "cube"}, {"type": "cube"}, {"type": "view"}]
+    client, _ = _cube(httpx.Response(200), httpx.Response(200, json={"cubes": entries}))
+    check = probes.cube("http://cube", SECRET, client, NOW)
+    assert check == probes.Check("cube", True, "2 cubes, 1 view")
+
+
 def test_cube_sends_a_signed_token():
     client, seen = _cube(httpx.Response(200), httpx.Response(200, json={"cubes": []}))
     probes.cube("http://cube", SECRET, client, NOW)

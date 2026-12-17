@@ -199,9 +199,9 @@ def _reply(response: httpx.Response) -> Handler:
         (_reply(httpx.Response(403)), "load: HTTP 403"),
         (
             _reply(
-                httpx.Response(500, json={"error": "Error: Compile errors:\nhealthcheck: bad sql"})
+                httpx.Response(500, json={"error": "Error: Compile errors:\norders: bad sql"})
             ),
-            "load: HTTP 500: Error: Compile errors: healthcheck: bad sql",
+            "load: HTTP 500: Error: Compile errors: orders: bad sql",
         ),
         (_reply(httpx.Response(400, text="Bad Request")), "load: HTTP 400"),
         (_reply(httpx.Response(200, text="<html>not json</html>")), "load: the response is no JSON"),

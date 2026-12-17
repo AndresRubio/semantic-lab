@@ -1,0 +1,16 @@
+views:
+  - name: order_totals
+    description: The orders with their value and their customer.
+    cubes:
+      - join_path: orders
+        includes:
+          - {name: count, alias: orders}
+          - average_value
+          - ordered_on
+          - quarter
+      - join_path: orders.customers
+        includes:
+          - {name: name, alias: customer}
+          - segment
+          - city
+          - country
