@@ -51,13 +51,12 @@ class Cube:
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
 
-    def ready(self) -> bool:
-        """True when `/readyz` answers HTTP 200. Any other answer, or none, raises
+    def ready(self) -> None:
+        """Return when `/readyz` answers HTTP 200. Any other answer, or none, raises
         `ServiceError` with the status or the failure, so a caller can say which it was."""
         response = self._send("readyz", "GET", "/readyz", signed=False)
         if response.status_code != 200:
             raise ServiceError(f"readyz: HTTP {response.status_code}")
-        return True
 
     def meta(self) -> list[dict[str, Any]]:
         """The cubes and views of `/v1/meta`, as Cube gives them."""
@@ -100,7 +99,10 @@ class Cube:
     def _send(
         self, endpoint: str, method: str, path: str, body: object = None, signed: bool = True
     ) -> httpx.Response:
-        """One request. Every way it can fail to get an answer raises `ServiceError`."""
+        """One request. Every way it can fail to get an answer raises `ServiceError`.
+
+        The error is raised after the `except` block, so it has no `__context__`: httpx's error
+        holds the request, and the request's headers hold the signed token."""
         authorization = token.sign(self.secret, int(self.clock())) if signed else ""
         headers = {"Authorization": authorization} if signed else {}
         try:
@@ -108,16 +110,19 @@ class Cube:
         except (httpx.HTTPError, httpx.InvalidURL) as error:
             what = type(error).__name__
             text = _line(str(error), (self.secret, authorization))
-            what = f"{what}: {text}" if text else what
-            raise ServiceError(f"{endpoint}: {what}") from None
+            failure = f"{endpoint}: {what}: {text}" if text else f"{endpoint}: {what}"
+        raise ServiceError(failure)
 
     def _body(self, endpoint: str, response: httpx.Response) -> object:
+        """The JSON body, or None when an answer other than HTTP 200 has none. The error is
+        raised after the `except` block, so it carries no `__context__` that holds the body."""
         try:
             return response.json()
         except ValueError:
-            if response.status_code == 200:
-                raise ServiceError(f"{endpoint}: the response is no JSON") from None
-            return None
+            pass
+        if response.status_code == 200:
+            raise ServiceError(f"{endpoint}: the response is no JSON")
+        return None
 
     def _failure(self, endpoint: str, response: httpx.Response, body: object) -> ServiceError:
         error = body.get("error") if isinstance(body, dict) else None

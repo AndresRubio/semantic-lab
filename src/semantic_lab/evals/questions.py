@@ -11,6 +11,7 @@ from pathlib import Path
 
 KINDS = ("metric", "path", "hierarchy", "mixed")
 MAX_PLACES = 6
+CUBE_KEYS = ("members", "places", "query")
 
 
 class QuestionError(Exception):
@@ -117,6 +118,10 @@ def _cube(raw: dict[str, object], columns: tuple[str, ...], label: str) -> CubeR
     table = raw["cube"]
     if not isinstance(table, dict):
         raise QuestionError(f"question {label}: cube must be a table")
+    for key in table:
+        # A misspelled `places` would otherwise load as no rounding.
+        if key not in CUBE_KEYS:
+            raise QuestionError(f"question {label}: cube has the unknown key {key!r}")
     members = table.get("members")
     if not isinstance(members, list) or not all(isinstance(item, str) for item in members):
         raise QuestionError(f"question {label}: cube members must be a list of strings")
@@ -126,7 +131,30 @@ def _cube(raw: dict[str, object], columns: tuple[str, ...], label: str) -> CubeR
             f"{len(columns)} columns"
         )
     places = _places(table.get("places", {}), columns, label)
-    return CubeReference(_cube_query(table.get("query"), label), tuple(members), places)
+    query = _cube_query(table.get("query"), label)
+    asked = _asked(query)
+    for member in members:
+        # Cube returns only the members a query asks for, so any other column stays empty.
+        if member not in asked:
+            raise QuestionError(
+                f"question {label}: cube member {member} is not among the query's measures, "
+                "dimensions and time dimensions"
+            )
+    return CubeReference(query, tuple(members), places)
+
+
+def _asked(query: dict[str, object]) -> set[str]:
+    """The members a Cube query asks for: its measures, its dimensions and the dimension of
+    each of its time dimensions."""
+    asked: set[str] = set()
+    for field in ("measures", "dimensions"):
+        value = query.get(field, [])
+        asked.update(value if isinstance(value, list) else [])
+    times = query.get("timeDimensions", [])
+    for time in times if isinstance(times, list) else []:
+        if isinstance(time, dict) and isinstance(time.get("dimension"), str):
+            asked.add(time["dimension"])
+    return asked
 
 
 def _build(raw: dict[str, object], position: int) -> Question:

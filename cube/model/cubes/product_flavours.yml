@@ -3,9 +3,11 @@ cubes:
     description: Each product with each flavour note it has and every note above that one in the flavour taxonomy.
     # A product with the note flavour.raspberry gets a row for it and one for each note above
     # it, flavour.berry and flavour.fruity among them, so a filter on a broad note takes every
-    # product with a note under it.
+    # product with a note under it. Two notes of one product under one broad note reach it
+    # twice, so the rows are distinct and the key stays unique.
     sql: >
-      select note.product_code, closure.ancestor_key as flavour_key, above.label_en as flavour
+      select distinct note.product_code, closure.ancestor_key as flavour_key,
+             above.label_en as flavour
       from product_flavour note
       join concept_closure closure on closure.descendant_key = note.flavour_key
       join concept above on above.key = closure.ancestor_key

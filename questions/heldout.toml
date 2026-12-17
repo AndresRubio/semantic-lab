@@ -70,7 +70,7 @@ timeDimensions = [{ dimension = "order_totals.ordered_on", dateRange = ["2025-01
 [[question]]
 id = "metric-organic-weight-2024"
 kind = "metric"
-text = "How many kilograms of green coffee were harvested in 2024 in lots that were organic at harvest? A lot's kilograms are its weight. A lot is organic when its cooperative holds an organic certification that covers the harvest date, both ends of the certification included. Give the kilograms, to the gram."
+text = "How many kilograms of green coffee were harvested in 2024 in lots that were organic at harvest? A lot's kilograms are its weight. A lot is organic when its cooperative holds an organic certification that covers the harvest date, both ends of the certification included. A certification with no end date has not ended. Give the kilograms, to the gram."
 columns = ["kg"]
 key = ["kg"]
 ordered = false
@@ -256,8 +256,8 @@ places = { revenue = 2 }
 
 [question.cube.query]
 measures = ["sales.revenue"]
-dimensions = ["sales.product"]
+dimensions = ["sales.product_code", "sales.product"]
 timeDimensions = [{ dimension = "sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
-# The blends that used a recalled lot, as the graph gives them in
+# The codes of the blends that used a recalled lot, the blends the graph gives in
 # path-blends-with-a-recalled-lot.
-filters = [{ member = "sales.product", operator = "equals", values = ["Campana", "Cumbre House", "Madrugada", "Marea", "Nocturno", "Solsticio", "Trueno"] }]
+filters = [{ member = "sales.product_code", operator = "equals", values = ["P-09", "P-16", "P-18", "P-19", "P-24", "P-27", "P-38"] }]

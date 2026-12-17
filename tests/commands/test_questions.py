@@ -345,14 +345,15 @@ def test_cube_rows_that_differ_are_drift_of_the_cube(
 def test_a_query_cube_refuses_is_that_questions_error_and_the_next_one_still_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    refused = client.QueryError("You requested hidden member: 'view.n'")
+    # Cube's text for a member it does not know, which it sends as HTTP 400.
+    refused = client.QueryError("'n' not found for path 'view.n'")
     Stores(monkeypatch, FakeCube([], refused, Decimal("1")))
 
     code, lines, err = run_cube(cube_questions_dir(tmp_path, CUBE_QUESTION))
 
     assert code == 1
     assert lines == [
-        "ERROR metric-one  cube: You requested hidden member: 'view.n'",
+        "ERROR metric-one  cube: 'n' not found for path 'view.n'",
         "ok metric-two",
     ]
     assert err == ""
@@ -361,8 +362,9 @@ def test_a_query_cube_refuses_is_that_questions_error_and_the_next_one_still_run
 def test_a_cube_result_without_a_member_is_that_questions_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The query asks for view.m and the fake Cube's rows hold view.n alone.
     Stores(monkeypatch, FakeCube([], Decimal("1"), Decimal("1")))
-    dev = CUBE_QUESTION.replace('members = ["view.n"]', 'members = ["view.m"]')
+    dev = CUBE_QUESTION.replace('"view.n"', '"view.m"')
 
     code, lines, _ = run_cube(cube_questions_dir(tmp_path, dev))
 

@@ -269,6 +269,22 @@ def test_an_error_text_that_holds_the_token_or_the_secret_has_both_blanked() -> 
     _assert_safe(raised.value, seen)
 
 
+@pytest.mark.parametrize(
+    "handler",
+    [
+        _raise(httpx.ConnectError, "[Errno 61] Connection refused"),
+        _reply(httpx.Response(200, text="<html>not json</html>")),
+    ],
+)
+def test_a_service_error_carries_no_error_it_was_made_from(handler: Handler) -> None:
+    # httpx's error holds the request, whose Authorization header is the signed token.
+    with pytest.raises(ServiceError) as raised:
+        _cube(handler).load(QUERY)
+
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+
+
 def test_a_body_that_echoes_the_token_has_it_blanked() -> None:
     seen: list[httpx.Request] = []
 
@@ -338,14 +354,15 @@ def test_meta_turns_a_failed_answer_into_service_error(
     assert str(raised.value) == message
 
 
-def test_ready_is_true_when_readyz_answers_200_and_sends_no_token() -> None:
+def test_ready_returns_when_readyz_answers_200_and_sends_no_token() -> None:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         return httpx.Response(200, json={"health": "HEALTH"})
 
-    assert _cube(handler).ready() is True
+    _cube(handler).ready()
+
     assert [(request.method, request.url.path) for request in seen] == [("GET", "/readyz")]
     assert "Authorization" not in seen[0].headers
 

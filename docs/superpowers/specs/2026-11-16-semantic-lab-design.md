@@ -391,10 +391,11 @@ the findings bear on later units:
    `process_groups` joins a lot's process to every process above it in `concept_closure`, so a
    filter on `process.honey` takes its grades, and `product_flavours` does the same for the
    flavour notes. Cube counts an order line once however many of its notes match, because
-   `products` joins `product_flavours` one to many and every cube has a primary key. Two more
-   rules live in a cube of their own: `line_lots` splits a line's amount, kilograms and margin
-   over the lots of its batch by their shares, and `regions` holds that a lot's country is the
-   parent of its cooperative's region. The same questions asked again are the comparison.
+   `products` joins `product_flavours` one to many and the measures sit on `order_lines`, whose
+   key is unique. Two more rules live in a cube of their own: `line_lots` splits a line's
+   amount, kilograms and margin over the lots of its batch by their shares, and `regions` holds
+   that a lot's country is the parent of its cooperative's region. The same questions asked
+   again are the comparison.
 
    Whether the graph stores `COVERED_BY` is still open. Unit 5 learned three things about it.
    The semantic layer had to write the coverage rule out in SQL, inside one dimension, and it
@@ -606,8 +607,9 @@ Unit 5 settled these as follows:
     under a comment that names the path question that gives them. Its reference SQL derives the
     keys, so a wrong key shows as `DRIFT`.
 
-Two known limits were found while building unit 5 and stay as they are. The YAML loader that
+One known limit was found while building unit 5 and stays as it is. The YAML loader that
 refuses a key written twice exists twice, in `rdf/mapping.py` and in `semantic/model.py`,
-because neither layer may import the other. The Cube query of `metric-top-customers-kg-2025`
-groups by the customer's name, where its SQL groups by the customer's code and name, so two
-customers with one name would be one row in Cube and two in the SQL.
+because neither layer may import the other. The views `sales` and `order_totals` show the
+customer's code as `customer_code`, and `sales` shows the product's code as `product_code`, so
+the Cube query of `metric-top-customers-kg-2025` groups by the customer's code and name as its
+SQL does, and the two mixed questions on products filter by the products' codes.

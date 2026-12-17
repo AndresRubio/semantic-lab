@@ -136,7 +136,8 @@ The design leaves these to the builder. The owner can overturn any of them in re
    - `process_groups` and `product_flavours` are built on `concept_closure`, so a filter on
      `process.honey` takes its grades and a filter on `flavour.fruity` takes every note under it.
    - Cube keeps an order line counted once however many of its notes match, because
-     `products` joins `product_flavours` as `one_to_many` and every cube has a primary key.
+     `products` joins `product_flavours` as `one_to_many` and the measures sit on
+     `order_lines`, whose key is unique.
    - `line_lots` holds the attribution: a line's amount, kilograms and margin times the share.
    - `regions` holds that a lot's country is the parent of its cooperative's region.
 3. `meta.iri` holds the full IRI, `https://semantic-lab.example/ontology#amount`, because
@@ -189,8 +190,8 @@ Four views in `cube/model/views/`, one file each:
 
 | View | Members |
 |---|---|
-| `sales` | `revenue`, `kg`, `bags`, `lines` (the count) from `order_lines`; `ordered_on`, `quarter` from `orders`; `customer`, `segment`, `city`, `country` from `customers`; `product` from `products`; `flavour_key`, `flavour` from `product_flavours` |
-| `order_totals` | `orders` (the count), `average_value`, `ordered_on`, `quarter` from `orders`; `customer`, `segment`, `city`, `country` from `customers` |
+| `sales` | `revenue`, `kg`, `bags`, `lines` (the count) from `order_lines`; `ordered_on`, `quarter` from `orders`; `customer_code` (the key), `customer`, `segment`, `city`, `country` from `customers`; `product_code` (the key), `product` from `products`; `flavour_key`, `flavour` from `product_flavours` |
+| `order_totals` | `orders` (the count), `average_value`, `ordered_on`, `quarter` from `orders`; `customer_code` (the key), `customer`, `segment`, `city`, `country` from `customers` |
 | `origin_sales` | `revenue`, `kg`, `margin` from `line_lots`; `ordered_on`, `quarter` from `orders`; `lot`, `organic_at_harvest` from `lots`; `process_key`, `process` from `process_groups`; `cooperative` from `cooperatives`; `region`, `country`, `continent` from `regions` |
 | `lot_supply` | `lots` (the count), `weight_kg`, `harvested_on`, `organic_at_harvest`, `lot` from `lots`; `process_key`, `process` from `process_groups`; `cooperative` from `cooperatives`; `region`, `country`, `continent` from `regions` |
 
@@ -232,10 +233,10 @@ new. Each has reference SQL, a stored answer, a recomputation in plain Python in
 | Id | File | Text in short | Cube query |
 |---|---|---|---|
 | `mixed-revenue-of-recalled-lots` | dev | The revenue attributed to each recalled lot, over all dates: lot code and euros | `origin_sales.revenue` by `lot`, filtered to the recalled lots |
-| `mixed-revenue-2025-of-products-from-cerro-alto` | dev | The 2025 revenue of each product roasted from lots of the cooperative Cerro Alto: product and euros | `sales.revenue` by `product`, filtered to those products |
+| `mixed-revenue-2025-of-products-from-cerro-alto` | dev | The 2025 revenue of each product roasted from lots of the cooperative Cerro Alto: product and euros | `sales.revenue` by `product_code` and `product`, filtered to those products' codes |
 | `metric-organic-revenue-2025` | dev | The 2025 revenue attributed to lots that were organic at harvest | `origin_sales.revenue`, `organic_at_harvest` true |
 | `hierarchy-lots-by-process-2025` | dev | The lots harvested in 2025 under each of washed, natural and honey: process and count | `lot_supply.lots` by `process`, three process keys |
-| `mixed-revenue-2025-of-blends-with-a-recalled-lot` | held-out | The 2025 revenue of each blend that used a recalled lot: product and euros | `sales.revenue` by `product`, filtered to those blends |
+| `mixed-revenue-2025-of-blends-with-a-recalled-lot` | held-out | The 2025 revenue of each blend that used a recalled lot: product and euros | `sales.revenue` by `product_code` and `product`, filtered to those blends' codes |
 | `metric-organic-weight-2024` | held-out | The kilograms of green coffee harvested in 2024 in lots organic at harvest | `lot_supply.weight_kg`, `organic_at_harvest` true |
 
 The text of each names its columns and states its rule in full, as today's questions do. Task
@@ -378,7 +379,7 @@ class Cube:
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
 
-    def ready(self) -> bool: ...
+    def ready(self) -> None: ...                       # returns on HTTP 200, else ServiceError
     def meta(self) -> list[dict[str, Any]]: ...        # the cubes and views of /v1/meta
     def load(self, query: Mapping[str, object], timeout: float = LOAD_TIMEOUT_SECONDS) -> Result: ...
 ```

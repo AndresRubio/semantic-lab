@@ -3,7 +3,9 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
+import yaml
 
 from semantic_lab.config import Settings
 from semantic_lab.domain.semantic import SemanticModel
@@ -87,6 +89,26 @@ def test_every_view_member_names_the_cube_member_the_reader_says_with_its_iri(
     assert shown == {
         name: (target, members[target].iri) for name, target in model.view_members().items()
     }
+
+
+@pytest.mark.db
+def test_every_cube_gives_each_value_of_its_primary_key_to_one_row(seeded: Settings) -> None:
+    # Each cube's rows and its key come from its file, run in Postgres as Cube would run them.
+    repeated: dict[str, int] = {}
+    with psycopg.connect(seeded.postgres_dsn) as connection:
+        for path in sorted(CUBE_MODEL_DIRECTORY.glob("cubes/*.yml")):
+            for cube in yaml.safe_load(path.read_text(encoding="utf-8"))["cubes"]:
+                rows = cube.get("sql") or f"select * from {cube['sql_table']}"
+                (key,) = [d["sql"] for d in cube["dimensions"] if d.get("primary_key")]
+                key = key.replace("{CUBE}", "source")
+                found = connection.execute(
+                    f"select count(*) - count(distinct {key}) from ({rows}) as source"
+                ).fetchone()
+                assert found is not None
+                repeated[cube["name"]] = found[0]
+
+    assert repeated == {name: 0 for name in repeated}
+    assert len(repeated) == 10
 
 
 @pytest.mark.db

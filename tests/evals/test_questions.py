@@ -112,9 +112,42 @@ def test_a_cube_reference_needs_no_places(tmp_path: Path) -> None:
 
 
 def test_a_cube_query_with_dimensions_alone_loads(tmp_path: Path) -> None:
-    text = TWO_COLUMNS + CUBE.replace('measures = ["origin_sales.revenue"]\n', "")
+    text = TWO_COLUMNS + CUBE.replace('measures = ["origin_sales.revenue"]\n', "").replace(
+        'dimensions = ["origin_sales.country"]',
+        'dimensions = ["origin_sales.country", "origin_sales.revenue"]',
+    )
 
     assert "measures" not in reference_of(tmp_path, text).query
+
+
+def test_a_cube_member_may_be_a_time_dimension_of_the_query(tmp_path: Path) -> None:
+    text = TWO_COLUMNS + CUBE.replace(
+        'members = ["origin_sales.country"', 'members = ["origin_sales.ordered_on"'
+    )
+
+    members = reference_of(tmp_path, text).members
+    assert members == ("origin_sales.ordered_on", "origin_sales.revenue")
+
+
+def test_a_cube_key_other_than_members_places_and_query_is_refused(tmp_path: Path) -> None:
+    text = TWO_COLUMNS + CUBE.replace("places = {", "place = {")
+
+    with pytest.raises(QuestionError) as raised:
+        questions.load(write(tmp_path, text))
+
+    assert str(raised.value) == "question metric-one: cube has the unknown key 'place'"
+
+
+def test_a_cube_member_the_query_does_not_ask_for_is_refused(tmp_path: Path) -> None:
+    text = TWO_COLUMNS + CUBE.replace('"origin_sales.revenue"]\nplaces', '"origin_sales.kg"]\nplaces')
+
+    with pytest.raises(QuestionError) as raised:
+        questions.load(write(tmp_path, text))
+
+    assert str(raised.value) == (
+        "question metric-one: cube member origin_sales.kg is not among the query's measures, "
+        "dimensions and time dimensions"
+    )
 
 
 def test_load_gives_none_for_a_question_with_no_cube_reference(tmp_path: Path) -> None:

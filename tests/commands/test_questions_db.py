@@ -100,10 +100,12 @@ def test_a_cube_query_cube_refuses_is_that_questions_error_and_the_next_one_stil
     directory = copy_of_questions(tmp_path)
     path = directory / "dev.toml"
     text = path.read_text(encoding="utf-8")
-    # The organic question's query is the one that names the measure with no dimension.
-    alone = 'measures = ["lot_supply.lots"]\ntimeDimensions'
+    # The organic question is the one whose member and measure are the count alone.
+    alone = (
+        'members = ["lot_supply.lots"]\n\n[question.cube.query]\nmeasures = ["lot_supply.lots"]'
+    )
     assert text.count(alone) == 1
-    unknown = text.replace(alone, 'measures = ["lot_supply.no_such"]\ntimeDimensions')
+    unknown = text.replace(alone, alone.replace("lot_supply.lots", "lot_supply.no_such"))
     path.write_text(unknown, encoding="utf-8")
 
     code, lines, err = run("--questions-dir", str(directory))

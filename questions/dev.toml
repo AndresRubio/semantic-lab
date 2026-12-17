@@ -88,7 +88,7 @@ places = { kg = 3 }
 
 [question.cube.query]
 measures = ["sales.kg"]
-dimensions = ["sales.customer"]
+dimensions = ["sales.customer_code", "sales.customer"]
 timeDimensions = [{ dimension = "sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
 order = [["sales.kg", "desc"], ["sales.customer", "asc"]]
 limit = 5
@@ -120,7 +120,7 @@ timeDimensions = [{ dimension = "order_totals.ordered_on", dateRange = ["2024-01
 [[question]]
 id = "metric-organic-lots-2025"
 kind = "metric"
-text = "How many of the lots harvested in 2025 were organic? A lot is organic when its cooperative holds an organic certification that covers the harvest date, both ends of the certification included. Give the number of lots."
+text = "How many of the lots harvested in 2025 were organic? A lot is organic when its cooperative holds an organic certification that covers the harvest date, both ends of the certification included. A certification with no end date has not ended. Give the number of lots."
 columns = ["lots"]
 key = ["lots"]
 ordered = false
@@ -149,7 +149,7 @@ filters = [{ member = "lot_supply.organic_at_harvest", operator = "equals", valu
 [[question]]
 id = "metric-organic-revenue-2025"
 kind = "metric"
-text = "What was the revenue in 2025 attributed to lots that were organic at harvest? Revenue is attributed to lots: each order line's amount is split over the lots of its roast batch by their shares. A lot is organic when its cooperative holds an organic certification that covers the harvest date, both ends of the certification included. Give the revenue in euros, rounded to the cent."
+text = "What was the revenue in 2025 attributed to lots that were organic at harvest? The year is the year of the order's date. Revenue is attributed to lots: each order line's amount is split over the lots of its roast batch by their shares. A lot is organic when its cooperative holds an organic certification that covers the harvest date, both ends of the certification included. A certification with no end date has not ended. Give the revenue in euros, rounded to the cent."
 columns = ["revenue"]
 key = ["revenue"]
 ordered = false
@@ -491,8 +491,8 @@ places = { revenue = 2 }
 
 [question.cube.query]
 measures = ["sales.revenue"]
-dimensions = ["sales.product"]
+dimensions = ["sales.product_code", "sales.product"]
 timeDimensions = [{ dimension = "sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
-# The products roasted from Cerro Alto's lots, as the graph gives them in
+# The codes of the products roasted from Cerro Alto's lots, the products the graph gives in
 # path-products-of-cooperative-cerro-alto.
-filters = [{ member = "sales.product", operator = "equals", values = ["Campana", "Cumbre House", "Ember", "Huila Classic", "Madrugada", "Marea", "Nocturno", "Solsticio", "Trueno"] }]
+filters = [{ member = "sales.product_code", operator = "equals", values = ["P-09", "P-11", "P-16", "P-17", "P-18", "P-19", "P-24", "P-27", "P-38"] }]

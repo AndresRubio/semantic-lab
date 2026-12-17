@@ -172,6 +172,61 @@ def test_an_iri_that_is_no_string_is_refused(tmp_path: Path) -> None:
     assert message == "cubes/lots.yml: cube lots: dimension code: meta.iri must be a string"
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "cubes/lots.yaml",
+        "views/lot_supply.js",
+        "cubes/extra/lots.yml",
+        "lots.yml",
+        "cubes/.hidden",
+        "cubes/.hidden.yml",
+    ],
+)
+def test_a_file_cube_would_read_and_the_reader_would_not_is_refused(
+    tmp_path: Path, name: str
+) -> None:
+    directory = model_directory(tmp_path, {"lots.yml": LOTS}, {})
+    (directory / name).parent.mkdir(parents=True, exist_ok=True)
+    (directory / name).write_text(LOTS, encoding="utf-8")
+
+    with pytest.raises(ModelError) as raised:
+        load_model(directory)
+
+    assert str(raised.value) == f"{name}: is no cubes/*.yml or views/*.yml file"
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["extends: other", "segments: []", "pre_aggregations: []", "public: false", "hierarchies: []"],
+)
+def test_a_cube_key_the_reader_does_not_read_is_refused(tmp_path: Path, key: str) -> None:
+    text = LOTS.replace("    sql_table: lot\n", f"    sql_table: lot\n    {key}\n")
+    message = refusal(tmp_path, {"lots.yml": text})
+    assert message == f"cubes/lots.yml: cube lots has the unknown key {key.split(':')[0]!r}"
+
+
+def test_a_join_key_the_reader_does_not_read_is_refused(tmp_path: Path) -> None:
+    text = LOTS.replace("relationship: many_to_one\n", "relationship: many_to_one\n        x: 1\n")
+    message = refusal(tmp_path, {"lots.yml": text})
+    assert message == "cubes/lots.yml: cube lots: join cooperatives has the unknown key 'x'"
+
+
+@pytest.mark.parametrize("key", ["shown: false", "format: currency", "title: Code"])
+def test_a_member_key_the_reader_does_not_read_is_refused(tmp_path: Path, key: str) -> None:
+    text = LOTS.replace("        primary_key: true\n", f"        primary_key: true\n        {key}\n")
+    message = refusal(tmp_path, {"lots.yml": text})
+    assert message == (
+        f"cubes/lots.yml: cube lots: dimension code has the unknown key {key.split(':')[0]!r}"
+    )
+
+
+def test_a_view_key_the_reader_does_not_read_is_refused(tmp_path: Path) -> None:
+    view = LOT_SUPPLY.replace("  - name: lot_supply\n", "  - name: lot_supply\n    public: false\n")
+    message = refusal(tmp_path, {"lots.yml": LOTS, "c.yml": COOPERATIVES}, {"v.yml": view})
+    assert message == "views/v.yml: view lot_supply has the unknown key 'public'"
+
+
 def test_a_folder_that_does_not_exist_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ModelError) as raised:
         load_model(tmp_path / "missing")
@@ -225,6 +280,9 @@ def test_the_views_of_the_repository_model_rename_the_members_they_include() -> 
 
     assert view_members["origin_sales.lot"] == "lots.code"
     assert view_members["sales.lines"] == "order_lines.count"
+    assert view_members["sales.customer_code"] == "customers.code"
+    assert view_members["sales.product_code"] == "products.code"
+    assert view_members["order_totals.customer_code"] == "customers.code"
 
 
 def test_every_view_member_of_the_repository_model_is_a_cube_member() -> None:

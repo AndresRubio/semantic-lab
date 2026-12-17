@@ -12,12 +12,14 @@ views:
         includes: [ordered_on, quarter]
       - join_path: order_lines.orders.customers
         includes:
+          - {name: code, alias: customer_code}
           - {name: name, alias: customer}
           - segment
           - city
           - country
       - join_path: order_lines.products
         includes:
+          - {name: code, alias: product_code}
           - {name: name, alias: product}
       - join_path: order_lines.products.product_flavours
         includes: [flavour_key, flavour]

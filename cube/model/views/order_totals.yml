@@ -10,6 +10,7 @@ views:
           - quarter
       - join_path: orders.customers
         includes:
+          - {name: code, alias: customer_code}
           - {name: name, alias: customer}
           - segment
           - city

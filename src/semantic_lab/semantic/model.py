@@ -1,6 +1,15 @@
 """Reads the Cube model files into a `SemanticModel`. It reads the forms the repository's
-model uses and refuses the others, such as `includes: "*"`, so that what it finds is what Cube
-compiles."""
+model uses and refuses the others, so that what it finds is what Cube compiles.
+
+It reads `cubes/*.yml` and `views/*.yml` and refuses any other file under the model folder, a
+dotfile included, because Cube would also read a `.yaml` file, a `.js` file or a file in a
+subfolder. A cube may hold `name`, `description`, `sql`, `sql_table`, `joins`, `dimensions` and
+`measures`, a join `name`, `relationship` and `sql`, a member `name`, `description`, `sql`,
+`type`, `primary_key` and `meta`, and a view `name`, `description` and `cubes`. The reader keeps
+the names, the joins' names, each member's type, primary key and `meta.iri`, and each view's
+join paths and includes, and passes over the descriptions, the SQL and the relationships. Any
+other key is refused, such as `extends`, `segments` or `pre_aggregations` on a cube, and so is
+a view that includes `"*"` where the names must be written out."""
 
 from collections.abc import Collection
 from pathlib import Path
@@ -25,6 +34,10 @@ MEMBER_KINDS: tuple[tuple[str, Literal["measure", "dimension"]], ...] = (
     ("dimensions", "dimension"),
     ("measures", "measure"),
 )
+CUBE_KEYS = ("name", "description", "sql", "sql_table", "joins", "dimensions", "measures")
+JOIN_KEYS = ("name", "relationship", "sql")
+MEMBER_KEYS = ("name", "description", "sql", "type", "primary_key", "meta")
+VIEW_KEYS = ("name", "description", "cubes")
 PART_KEYS = ("join_path", "includes")
 INCLUDE_KEYS = ("name", "alias")
 
@@ -48,9 +61,10 @@ class _UniqueKeys(yaml.SafeLoader):
 
 def load_model(directory: Path) -> SemanticModel:
     """Read cubes/*.yml and views/*.yml. Any fault is a one-line ModelError that starts with
-    the file's name."""
+    the file's path inside `directory`."""
     if not directory.is_dir():
         raise ModelError(f"{directory.name}: is no folder")
+    _refuse_other_files(directory)
     cubes: list[CubeDefinition] = []
     views: list[View] = []
     taken: dict[str, str] = {}  # a cube's or a view's name -> "the cube in cubes/x.yml"
@@ -74,6 +88,17 @@ def load_model(directory: Path) -> SemanticModel:
         tuple(sorted(cubes, key=lambda cube: cube.name)),
         tuple(sorted(views, key=lambda view: view.name)),
     )
+
+
+def _refuse_other_files(directory: Path) -> None:
+    for path in sorted(directory.rglob("*")):
+        if path.is_dir():
+            continue
+        name = path.relative_to(directory).as_posix()
+        folder, _, rest = name.partition("/")
+        hidden = rest.startswith(".")
+        if folder not in FOLDERS or "/" in rest or hidden or not rest.endswith(SUFFIX):
+            raise ModelError(f"{name}: is no cubes/*.yml or views/*.yml file")
 
 
 def _document(path: Path) -> Any:
@@ -122,9 +147,9 @@ def _name(value: Any, where: str) -> str:
 def _cube(value: Any, position: int) -> CubeDefinition:
     name = _name(value, f"cube {position}")
     where = f"cube {name}"
+    _known(value, where, CUBE_KEYS)
     joins = tuple(
-        _name(join, f"{where}: join {n}")
-        for n, join in enumerate(_list(value, "joins", f"{where}: joins"), 1)
+        _join(join, where, n) for n, join in enumerate(_list(value, "joins", f"{where}: joins"), 1)
     )
     members: list[Member] = []
     for key, kind in MEMBER_KINDS:
@@ -138,11 +163,18 @@ def _cube(value: Any, position: int) -> CubeDefinition:
     return CubeDefinition(name, joins, tuple(members))
 
 
+def _join(value: Any, cube: str, position: int) -> str:
+    name = _name(value, f"{cube}: join {position}")
+    _known(value, f"{cube}: join {name}", JOIN_KEYS)
+    return name
+
+
 def _member(
     value: Any, cube: str, kind: Literal["measure", "dimension"], position: int
 ) -> Member:
     name = _name(value, f"cube {cube}: {kind} {position}")
     where = f"cube {cube}: {kind} {name}"
+    _known(value, where, MEMBER_KEYS)
     member_type = value.get("type")
     if not isinstance(member_type, str) or not member_type:
         raise ModelError(f"{where} has no type")
@@ -161,6 +193,7 @@ def _member(
 def _view(value: Any, position: int) -> View:
     name = _name(value, f"view {position}")
     where = f"view {name}"
+    _known(value, where, VIEW_KEYS)
     parts = tuple(_part(item, where, n) for n, item in enumerate(_list(value, "cubes", where), 1))
     seen: set[str] = set()
     for part in parts:

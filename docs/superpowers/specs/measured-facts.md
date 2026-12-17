@@ -544,9 +544,10 @@ LEFT JOIN order_line AS "order_lines_key_order_lines"
 The join to the flavours is one to many, so Cube first collects the distinct primary keys of
 the order lines that pass the filter and then sums the kilograms of those lines, joined back by
 the key. A line whose product has two fruity notes comes out of the inner join twice and stands
-in `keys` once. This is why every cube needs a primary key. The parameter `$3` was
-`flavour.fruity`, and the year's ends went in as `2025-01-01T00:00:00.000Z` and
-`2025-12-31T23:59:59.999Z`. Cube added `LIMIT 10000` to a query that named no limit.
+in `keys` once. The count is right because the measures sit on `order_lines`, whose key is
+unique. The parameter `$3` was `flavour.fruity`, and the year's ends went in as
+`2025-01-01T00:00:00.000Z` and `2025-12-31T23:59:59.999Z`. Cube added `LIMIT 10000` to a query
+that named no limit.
 `test_a_flavour_filter_takes_every_note_under_it_and_counts_each_line_once` in
 `tests/semantic/test_model_db.py` holds the result: 168,996 kg over 18,646 lines.
 
@@ -617,3 +618,14 @@ and its scripts were not kept. Each entry says what holds it now:
   Not kept: a test would have to wait out a window that was read once, so `AGENTS.md` tells a
   person to wait or to restart Cube after a reseed instead.
 - The Cube container stood at 132.8 MiB with the spike's model. The reading above replaces it.
+
+Two things no test and no data hold, as read on 2026-12-17:
+
+- The default seed has no lot harvested on the first or the last day of an organic
+  certification, so the answers stay the same if either end of the rule is read as exclusive.
+  The open end is held: 98 lots of 2024 and 85 of 2025 are organic only through a certification
+  with no end date. A scratch script over `generate` with the default seed gave these figures
+  and was not kept.
+- The Cube check of the mapping judges a member's kind against its term's kind, so a member
+  tagged and listed under a wrong term of a fitting kind passes: `orders.value` tagged and
+  listed under `sl:kg` in place of `sl:amount` would pass.
