@@ -16,7 +16,8 @@ from semantic_lab.domain.errors import (
     TaxonomyError,
 )
 from semantic_lab.domain import graph
-from semantic_lab.domain.mapping import Mapping, NodeTarget, RelationshipTarget, problems
+from semantic_lab.domain.checks import mapping_problems
+from semantic_lab.domain.mapping import Mapping, NodeTarget, RelationshipTarget
 from semantic_lab.domain.ontology import NAMESPACE, Ontology
 from semantic_lab.domain.sample import first_orders
 from semantic_lab.domain.taxonomy import Taxonomy
@@ -121,7 +122,7 @@ def mapping_check(
         f"{len(mapping.postgres_columns())} columns, "
         f"{len(labels)} labels, {len(types)} relationship types"
     )
-    found = problems(mapping, ontology, taxonomy) or graph.problems(mapping, ontology)
+    found = mapping_problems(mapping, ontology, taxonomy)
     return Check("mapping", covered, found), None if found else mapping
 
 

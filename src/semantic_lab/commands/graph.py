@@ -13,7 +13,7 @@ from neo4j.exceptions import DriverError, Neo4jError
 from semantic_lab import bolt, config, pg
 from semantic_lab.domain import graph as graph_domain
 from semantic_lab.domain.errors import MappingError, OntologyError, TaxonomyError
-from semantic_lab.domain.mapping import problems
+from semantic_lab.domain.checks import mapping_problems
 from semantic_lab.graph import project, source
 from semantic_lab.rdf.mapping import load_mapping
 from semantic_lab.rdf.ontology import ontology_graph, ontology_of
@@ -48,7 +48,7 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     except MappingError as error:
         err.write(f"mapping: {_one_line(error)}\n")
         return 1
-    found = problems(mapping, ontology, taxonomy) or graph_domain.problems(mapping, ontology)
+    found = mapping_problems(mapping, ontology, taxonomy)
     if found:
         err.write(f"mapping: {_one_line(found[0])}\n")
         return 1
