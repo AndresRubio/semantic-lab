@@ -37,9 +37,9 @@ def test_every_expected_row_has_one_value_per_column_and_at_most_200_rows() -> N
             assert len(row) == len(question.columns), question.id
 
 
-def test_there_are_fourteen_dev_and_seven_heldout_questions_or_more() -> None:
-    assert len(dev()) >= 14
-    assert len(heldout()) >= 7
+def test_there_are_eighteen_dev_and_nine_heldout_questions_or_more() -> None:
+    assert len(dev()) >= 18
+    assert len(heldout()) >= 9
 
 
 def test_every_path_question_has_a_cypher_and_no_other_kind_has_one_yet() -> None:

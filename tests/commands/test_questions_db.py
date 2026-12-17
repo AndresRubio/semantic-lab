@@ -70,7 +70,7 @@ def test_the_stored_answers_match_the_seeded_database_the_graph_and_cube(
     code, lines, err = run()
 
     assert code == 0, err
-    assert len(lines) == 21
+    assert len(lines) == 27
     assert all(line.startswith("ok ") for line in lines)
 
 
@@ -91,7 +91,7 @@ def test_a_cube_query_that_gives_another_answer_is_drift_of_its_cube(
 
     assert code == 1
     assert f"DRIFT {ORGANIC}  cube" in lines
-    assert sum(line.startswith("ok ") for line in lines) == 20
+    assert sum(line.startswith("ok ") for line in lines) == 26
 
 
 def test_a_cube_query_cube_refuses_is_that_questions_error_and_the_next_one_still_runs(
@@ -100,8 +100,10 @@ def test_a_cube_query_cube_refuses_is_that_questions_error_and_the_next_one_stil
     directory = copy_of_questions(tmp_path)
     path = directory / "dev.toml"
     text = path.read_text(encoding="utf-8")
-    unknown = text.replace('measures = ["lot_supply.lots"]', 'measures = ["lot_supply.no_such"]')
-    assert unknown != text
+    # The organic question's query is the one that names the measure with no dimension.
+    alone = 'measures = ["lot_supply.lots"]\ntimeDimensions'
+    assert text.count(alone) == 1
+    unknown = text.replace(alone, 'measures = ["lot_supply.no_such"]\ntimeDimensions')
     path.write_text(unknown, encoding="utf-8")
 
     code, lines, err = run("--questions-dir", str(directory))
@@ -110,7 +112,7 @@ def test_a_cube_query_cube_refuses_is_that_questions_error_and_the_next_one_stil
     assert err == ""
     error = next(line for line in lines if line.startswith(f"ERROR {ORGANIC}  cube: "))
     assert "no_such" in error
-    assert sum(line.startswith("ok ") for line in lines) == 20
+    assert sum(line.startswith("ok ") for line in lines) == 26
 
 
 def test_drift_is_reported(projected: Settings, tmp_path: Path) -> None:
@@ -124,7 +126,7 @@ def test_drift_is_reported(projected: Settings, tmp_path: Path) -> None:
 
     assert code == 1
     assert f"DRIFT {ORGANIC}" in lines
-    assert sum(line.startswith("ok ") for line in lines) == 20
+    assert sum(line.startswith("ok ") for line in lines) == 26
 
 
 def test_a_missing_expected_file_is_reported(projected: Settings, tmp_path: Path) -> None:
@@ -147,11 +149,11 @@ def test_a_truncated_expected_file_is_an_error_and_not_a_missing_answer(
     code, lines, _ = run("--questions-dir", str(directory))
 
     assert code == 1
-    assert len(lines) == 21
+    assert len(lines) == 27
     assert not any(line.startswith("MISSING ") for line in lines)
     error = next(line for line in lines if line.startswith(f"ERROR {ORGANIC}  "))
     assert "not valid JSON" in error
-    assert sum(line.startswith("ok ") for line in lines) == 20
+    assert sum(line.startswith("ok ") for line in lines) == 26
 
 
 def test_wrong_columns_are_reported(seeded: Settings, tmp_path: Path) -> None:
@@ -230,7 +232,7 @@ def test_write_expected_rewrites_the_stored_answers_byte_for_byte(
 
     assert code == 0, err
     stored = sorted((QUESTIONS / "expected").glob("*.json"))
-    assert len(stored) == 21
+    assert len(stored) == 27
     for path in stored:
         assert (directory / "expected" / path.name).read_text() == path.read_text()
 
@@ -254,7 +256,7 @@ def test_a_cypher_that_gives_another_answer_is_drift_of_its_cypher(
 
     assert code == 1
     assert f"DRIFT {SHIPPED}  cypher" in lines
-    assert sum(line.startswith("ok ") for line in lines) == 20
+    assert sum(line.startswith("ok ") for line in lines) == 26
 
 
 def test_a_cypher_with_other_columns_is_that_questions_error_and_the_next_one_still_runs(
@@ -326,7 +328,7 @@ def test_write_expected_needs_no_neo4j_and_no_cube(projected: Settings, tmp_path
     assert err.getvalue() == ""
     written = sorted(path.name for path in (directory / "expected").glob("*.json"))
     assert written == sorted(path.name for path in (QUESTIONS / "expected").glob("*.json"))
-    assert len(written) == 21
+    assert len(written) == 27
 
 
 def scalar(connection: psycopg.Connection[Any], sql: str) -> Decimal:
