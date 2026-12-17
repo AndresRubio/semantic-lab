@@ -18,6 +18,8 @@ Each question is asked once for each seed in SEEDS, and the questions of one see
 turn, so the same prompt is never sent twice in a row. `--reply` picks how the model hands its
 query back: `fenced` is a ```sql block in free text and `json` is Ollama's structured output.
 Each run is one line of the output file, and one line for each model is printed at the end.
+Each model is asked to leave Ollama's memory when its questions are asked. An interrupt ends
+the run with the runs written so far and the lines of the models asked.
 """
 
 import argparse
@@ -29,7 +31,8 @@ import statistics
 import sys
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import date
 from decimal import Decimal
@@ -262,7 +265,9 @@ def chat(
         body["format"] = JSON_FORMAT
     answer = client.post(f"{url}/api/chat", json=body)
     answer.raise_for_status()
-    result: dict[str, Any] = answer.json()
+    result: object = answer.json()
+    if not isinstance(result, dict):
+        raise ValueError("the answer is JSON and no object")
     return result
 
 
@@ -297,7 +302,7 @@ def ask(
     try:
         body = chat(client, settings.ollama_url, model, reply, seed, text)
     except (httpx.HTTPError, ValueError) as error:
-        # A ValueError is an answer from Ollama that is no JSON.
+        # A ValueError is an answer from Ollama that is no JSON, or JSON and no object.
         seconds = time.monotonic() - started
         outcome, detail = "model_error", redaction.detail(error)
     else:
@@ -331,9 +336,11 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
-def summary(runs: Sequence[Run]) -> list[str]:
+def summary(runs: Sequence[Run], full: int) -> list[str]:
     """One line for each model, in the order the models were asked: how many questions it got
-    right with every seed, the median of its seconds and its runs by outcome."""
+    right with every seed, the median of its seconds and its runs by outcome. `full` is how
+    many runs a model has when every question was asked with every seed, and the line of a
+    model with fewer says so, since its count of questions is no score."""
     lines = []
     for model in dict.fromkeys(run.model for run in runs):
         mine = [run for run in runs if run.model == model]
@@ -345,11 +352,28 @@ def summary(runs: Sequence[Run]) -> list[str]:
         outcomes = Counter(run.outcome for run in mine)
         counts = ", ".join(f"{name} {outcomes[name]}" for name in sorted(outcomes))
         median = statistics.median(run.seconds for run in mine)
+        short = f"  cut short at {len(mine)} of {full} runs" if len(mine) < full else ""
         lines.append(
             f"{model}  {right} of {len(asked)} right with every seed  "
-            f"median {median:.1f} s  {counts}"
+            f"median {median:.1f} s  {counts}{short}"
         )
     return lines
+
+
+@contextmanager
+def new_file(path: Path) -> Iterator[TextIO]:
+    """A file that did not exist, open for writing. "x" refuses one that exists, so a second
+    run never adds its lines to a first. A file nothing was written to is removed again, so a
+    run that asked no model leaves nothing in the way of the next one. A file that was taken
+    away during the run is no file to remove, and the error of the run is the one that shows."""
+    file = path.open("x", encoding="utf-8")
+    try:
+        yield file
+    finally:
+        file.close()
+        with suppress(FileNotFoundError):
+            if path.stat().st_size == 0:
+                path.unlink()
 
 
 def ask_models(
@@ -366,58 +390,74 @@ def ask_models(
 ) -> tuple[list[Run], bool]:
     """Ask every model every question with every seed, writing each run to `file` and a line
     about it to `out` as it ends. Returns the runs and whether the run was clean: every model
-    could be asked, and each one left memory before the next one loaded."""
+    could be asked every question, and each one left memory when its questions were asked.
+
+    The run ends early when the connection to Postgres is lost and when the user interrupts
+    it. The runs written by then are returned, and the model at work is asked to leave."""
     schema, concepts = schema_text(), concept_rows(connection)
     prompts = {question.id: prompt(question, schema, concepts) for question in every}
     runs: list[Run] = []
     clean = True
-    previous: str | None = None
-    loaded = False
     for model in models:
-        if previous is not None:
-            kept = unload(client, settings.ollama_url, previous)
-            # A model that never loaded is asked to leave all the same, in case its loading
-            # only timed out. Ollama answers 404 for one it does not have, and the model was
-            # named when it could not be asked, so only a model that did load is named here.
+        loaded = False
+        try:
+            refused = warm_up(client, settings.ollama_url, model, reply)
+            if refused is not None:
+                err.write(f"{model}: not asked: {refused}\n")
+                clean = False
+                continue
+            loaded = True
+            for seed in SEEDS:
+                for question in every:
+                    done = ask(
+                        client,
+                        connection,
+                        settings,
+                        model,
+                        reply,
+                        seed,
+                        question,
+                        stored[question.id],
+                        prompts[question.id],
+                    )
+                    runs.append(done)
+                    file.write(json.dumps(asdict(done), ensure_ascii=False) + "\n")
+                    file.flush()
+                    line = f"{model}  seed {seed}  {question.id}  {done.outcome}  {done.seconds}s"
+                    out.write(f"{line}  {done.detail}".rstrip() + "\n")
+                    out.flush()
+                    if connection.closed:
+                        # The query ended the connection, or Postgres went away. Every later
+                        # query would fail on it and be counted against its model, so the run
+                        # ends here.
+                        where = f"{model}, seed {seed}, {question.id}"
+                        err.write(f"postgres: the connection was lost at {where}\n")
+                        return runs, False
+        except KeyboardInterrupt:
+            err.write(f"interrupted at {model}, with {len(runs)} runs written\n")
+            return runs, False
+        finally:
+            # The model leaves before the next one loads, and the last one leaves as well. One
+            # that never loaded is asked to leave all the same, in case its loading only timed
+            # out or was interrupted. Ollama answers 404 for a model it does not have, and
+            # that model was named when it could not be asked, so only one that did load is
+            # named here.
+            kept = unload(client, settings.ollama_url, model)
             if kept is not None and loaded:
                 # The next model loads beside it, so its seconds are no longer its own.
-                err.write(f"{previous}: not unloaded: {kept}\n")
+                err.write(f"{model}: not unloaded: {kept}\n")
                 clean = False
-        previous, loaded = model, False
-        try:
-            # Loads the model with the options of the real calls, outside any timing.
-            chat(client, settings.ollama_url, model, reply, SEEDS[0], WARM_UP)
-        except (httpx.HTTPError, ValueError) as error:
-            err.write(f"{model}: not asked: {redaction.detail(error)}\n")
-            clean = False
-            continue
-        loaded = True
-        for seed in SEEDS:
-            for question in every:
-                done = ask(
-                    client,
-                    connection,
-                    settings,
-                    model,
-                    reply,
-                    seed,
-                    question,
-                    stored[question.id],
-                    prompts[question.id],
-                )
-                runs.append(done)
-                file.write(json.dumps(asdict(done), ensure_ascii=False) + "\n")
-                file.flush()
-                line = f"{model}  seed {seed}  {question.id}  {done.outcome}  {done.seconds}s"
-                out.write(f"{line}  {done.detail}".rstrip() + "\n")
-                out.flush()
-                if connection.closed:
-                    # The query ended the connection, or Postgres went away. Every later query
-                    # would fail on it and be counted against its model, so the run ends here.
-                    where = f"{model}, seed {seed}, {question.id}"
-                    err.write(f"postgres: the connection was lost at {where}\n")
-                    return runs, False
     return runs, clean
+
+
+def warm_up(client: httpx.Client, url: str, model: str, reply: Reply) -> str | None:
+    """Load a model with the options of the real calls, outside any timing. Returns why it
+    could not be asked, or None when it answered."""
+    try:
+        chat(client, url, model, reply, SEEDS[0], WARM_UP)
+    except (httpx.HTTPError, ValueError) as error:
+        return redaction.detail(error)
+    return None
 
 
 def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) -> int:
@@ -441,8 +481,13 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     except config.MissingSetting as missing:
         err.write(f"missing setting: {missing.name}\n")
         return 2
+    twice = [model for model, times in Counter(args.models).items() if times > 1]
+    if twice:
+        # Its runs would be one line of the summary, with twice the runs of a model.
+        err.write(f"models: {twice[0]} is named twice\n")
+        return 2
     if args.out.exists():
-        err.write(f"out: {args.out} exists, and a run never adds to a file\n")
+        err.write(f"out: {args.out} exists, and a run writes a new file only\n")
         return 2
     try:
         every = questions.load(args.questions_dir / QUESTIONS_FILE)
@@ -458,13 +503,15 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
         err.write(f"postgres: {error}\n")
         return 1
     try:
-        with connection, httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
-            # "x" refuses a file that exists, so a second run never adds its lines to a first.
-            with args.out.open("x", encoding="utf-8") as file:
-                runs, clean = ask_models(
-                    client, connection, settings, args.models, args.reply, every, stored,
-                    file, out, err,
-                )
+        with (
+            connection,
+            httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client,
+            new_file(args.out) as file,
+        ):
+            runs, clean = ask_models(
+                client, connection, settings, args.models, args.reply, every, stored,
+                file, out, err,
+            )
     except psycopg.Error as error:
         # The connection itself failed, not one model's query: `run` reports those.
         err.write(f"postgres: {pg.detail(error, dsn)}\n")
@@ -472,7 +519,7 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     except OSError as error:
         err.write(f"out: {redaction.detail(error)}\n")
         return 1
-    for line in summary(runs):
+    for line in summary(runs, len(SEEDS) * len(every)):
         out.write(line + "\n")
     return 0 if clean else 1
 

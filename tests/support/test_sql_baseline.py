@@ -318,6 +318,15 @@ def test_a_chat_request_ollama_refuses_raises() -> None:
             sql_baseline.chat(client, URL, "a-model", "fenced", 7, "the prompt")
 
 
+def test_an_answer_that_is_json_and_no_object_raises() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[1, 2])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError, match="no object"):
+            sql_baseline.chat(client, URL, "a-model", "fenced", 7, "the prompt")
+
+
 def unloaded(handler: Callable[[httpx.Request], httpx.Response]) -> str | None:
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         return sql_baseline.unload(client, URL, "a-model")
@@ -355,14 +364,16 @@ def test_the_summary_counts_a_question_only_when_every_seed_got_it_right() -> No
         a_run("large", "second", 7, "no_query", 50.0),
     ]
 
-    assert sql_baseline.summary(runs) == [
+    # Two questions and two seeds make four runs for a model, and `large` has two.
+    assert sql_baseline.summary(runs, 4) == [
         "small  1 of 2 right with every seed  median 2.5 s  correct 3, sql_error 1",
-        "large  0 of 2 right with every seed  median 45.0 s  no_query 1, wrong_rows 1",
+        "large  0 of 2 right with every seed  median 45.0 s  no_query 1, wrong_rows 1"
+        "  cut short at 2 of 4 runs",
     ]
 
 
 def test_the_summary_of_no_runs_is_empty() -> None:
-    assert sql_baseline.summary([]) == []
+    assert sql_baseline.summary([], 4) == []
 
 
 class FakeConnection:
@@ -503,18 +514,30 @@ def test_a_model_that_cannot_be_loaded_is_named_and_the_next_one_is_still_asked(
     assert {run["model"] for run in runs} == {"small"}
     assert len(runs) == 6
     assert len(lines) == 7
-    assert faked == ["absent"]
+    assert faked == ["absent", "small"]
 
 
-def test_each_model_is_unloaded_before_the_next_one_loads(
+def test_each_model_is_unloaded_before_the_next_one_loads_and_the_last_one_too(
     directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sql_baseline, "chat", Model())
+    model = Model()
+    monkeypatch.setattr(sql_baseline, "chat", model)
+    monkeypatch.setattr(
+        sql_baseline, "unload", lambda client, url, name: model.calls.append((name, 0, "unload"))
+    )
 
     code, lines, _ = run_main(directory, tmp_path / "runs.jsonl", "small", "large", "huge")
 
     assert code == 0
-    assert faked == ["small", "large"]
+    assert [(name, what) for name, _, what in model.calls if what in ("warm-up", "unload")] == [
+        ("small", "warm-up"),
+        ("small", "unload"),
+        ("large", "warm-up"),
+        ("large", "unload"),
+        ("huge", "warm-up"),
+        ("huge", "unload"),
+    ]
+    assert model.calls[-1] == ("huge", 0, "unload")
     assert [line.split("  ")[0] for line in lines[-3:]] == ["small", "large", "huge"]
 
 
@@ -523,7 +546,11 @@ def test_a_model_that_never_loaded_is_not_named_again_when_it_cannot_be_unloaded
 ) -> None:
     # Ollama answers 404 to the unloading of a model it does not have.
     monkeypatch.setattr(sql_baseline, "chat", Model(failing={("absent", "warm-up")}))
-    monkeypatch.setattr(sql_baseline, "unload", lambda client, url, model: "HTTPStatusError: 404")
+    monkeypatch.setattr(
+        sql_baseline,
+        "unload",
+        lambda client, url, model: "HTTPStatusError: 404" if model == "absent" else None,
+    )
 
     code, _, err = run_main(directory, tmp_path / "runs.jsonl", "absent", "small")
 
@@ -542,7 +569,9 @@ def test_a_model_that_stays_loaded_is_named_and_the_run_does_not_end_clean(
     code, lines, err = run_main(directory, out_file, "small", "large")
 
     assert code == 1
-    assert err == "small: not unloaded: ConnectError: gone\n"
+    assert err == (
+        "small: not unloaded: ConnectError: gone\nlarge: not unloaded: ConnectError: gone\n"
+    )
     runs = [json.loads(line) for line in out_file.read_text(encoding="utf-8").splitlines()]
     assert [run["model"] for run in runs] == ["small"] * 6 + ["large"] * 6
     assert [line.split("  ")[0] for line in lines[-2:]] == ["small", "large"]
@@ -572,6 +601,56 @@ def test_a_lost_connection_ends_the_run_after_the_line_of_the_query_that_lost_it
         ("small", "first", "sql_error", reason)
     ]
     assert lines[-1].startswith("small  0 of 1 right with every seed  ")
+    assert lines[-1].endswith("  sql_error 1  cut short at 1 of 6 runs")
+    assert faked == ["small"]
+
+
+def test_an_interrupt_ends_the_run_with_one_line_the_summary_and_the_model_unloaded(
+    directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = Model()
+
+    def interrupted(
+        client: object, url: str, name: str, reply: Reply, seed: int, text: str
+    ) -> dict[str, Any]:
+        if seed == 8 and "kilograms" in text:
+            raise KeyboardInterrupt
+        return model(client, url, name, reply, seed, text)
+
+    monkeypatch.setattr(sql_baseline, "chat", interrupted)
+    out_file = tmp_path / "runs.jsonl"
+
+    code, lines, err = run_main(directory, out_file, "small", "large")
+
+    assert code == 1
+    assert err == "interrupted at small, with 3 runs written\n"
+    runs = [json.loads(line) for line in out_file.read_text(encoding="utf-8").splitlines()]
+    assert [(run["model"], run["seed"], run["question"]) for run in runs] == [
+        ("small", 7, "first"),
+        ("small", 7, "second"),
+        ("small", 8, "first"),
+    ]
+    # The first question was right with both seeds it was asked with, which is no score.
+    assert lines[-1].startswith("small  1 of 2 right with every seed  ")
+    assert lines[-1].endswith("  correct 2, wrong_rows 1  cut short at 3 of 6 runs")
+    assert faked == ["small"]
+
+
+def test_an_interrupt_while_a_model_loads_asks_it_to_leave_and_leaves_no_file(
+    directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(*args: object) -> dict[str, Any]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sql_baseline, "chat", interrupted)
+    out_file = tmp_path / "runs.jsonl"
+
+    code, lines, err = run_main(directory, out_file, "small")
+
+    assert (code, lines) == (1, [])
+    assert err == "interrupted at small, with 0 runs written\n"
+    assert faked == ["small"]
+    assert not out_file.exists()
 
 
 def test_a_request_that_fails_is_that_run_and_the_next_question_is_still_asked(
@@ -589,6 +668,94 @@ def test_a_request_that_fails_is_that_run_and_the_next_question_is_still_asked(
     assert runs[0]["detail"] == "ConnectError: connection refused"
     assert (runs[0]["sql"], runs[0]["rows"], runs[0]["thinking_chars"]) == (None, None, 0)
     assert lines[-1].endswith("  model_error 3, wrong_rows 3")
+
+
+def test_an_answer_ollama_garbles_is_that_run_and_the_next_question_is_still_asked(
+    directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = Model()
+
+    def garbled(
+        client: object, url: str, name: str, reply: Reply, seed: int, text: str
+    ) -> dict[str, Any]:
+        if "orders" in text:
+            raise ValueError("the answer is JSON and no object")
+        return model(client, url, name, reply, seed, text)
+
+    monkeypatch.setattr(sql_baseline, "chat", garbled)
+    out_file = tmp_path / "runs.jsonl"
+
+    code, _, err = run_main(directory, out_file, "small")
+
+    assert (code, err) == (0, "")
+    runs = [json.loads(line) for line in out_file.read_text(encoding="utf-8").splitlines()]
+    assert [run["outcome"] for run in runs] == ["model_error", "wrong_rows"] * 3
+    assert runs[0]["detail"] == "ValueError: the answer is JSON and no object"
+
+
+def test_a_run_that_asked_no_model_leaves_no_file(
+    directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sql_baseline, "chat", Model(failing={("absent", "warm-up")}))
+    out_file = tmp_path / "runs.jsonl"
+
+    code, lines, _ = run_main(directory, out_file, "absent")
+
+    assert (code, lines) == (1, [])
+    assert not out_file.exists()
+
+
+def test_a_run_that_fails_before_its_first_line_leaves_no_file(
+    directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object) -> dict[str, Any]:
+        raise RuntimeError("no such thing")
+
+    monkeypatch.setattr(sql_baseline, "chat", broken)
+    out_file = tmp_path / "runs.jsonl"
+
+    with pytest.raises(RuntimeError):
+        run_main(directory, out_file, "small")
+
+    assert not out_file.exists()
+
+
+def test_a_new_file_refuses_a_path_that_exists_and_leaves_what_is_there(tmp_path: Path) -> None:
+    out_file = tmp_path / "runs.jsonl"
+    out_file.write_text("", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        with sql_baseline.new_file(out_file):
+            pytest.fail("opened")
+
+    assert out_file.exists()
+
+
+def test_a_new_file_taken_away_during_the_run_does_not_hide_the_error_of_the_run(
+    tmp_path: Path,
+) -> None:
+    out_file = tmp_path / "runs.jsonl"
+
+    with pytest.raises(RuntimeError, match="the first"):
+        with sql_baseline.new_file(out_file):
+            out_file.unlink()
+            raise RuntimeError("the first")
+
+    assert not out_file.exists()
+
+
+def test_a_model_named_twice_exits_2_before_any_connection(
+    directory: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Its runs would be one line of the summary, with twice the runs of a model.
+    monkeypatch.setattr(sql_baseline.pg, "connect", lambda dsn: pytest.fail("connected"))
+    out_file = tmp_path / "runs.jsonl"
+
+    code, lines, err = run_main(directory, out_file, "small", "large", "small")
+
+    assert (code, lines) == (2, [])
+    assert err == "models: small is named twice\n"
+    assert not out_file.exists()
 
 
 def test_an_answer_with_no_message_is_a_reply_with_no_query(
@@ -614,9 +781,16 @@ def test_a_file_that_exists_is_never_added_to(
     code, lines, err = run_main(directory, out_file, "small")
 
     assert code == 2
-    assert err == f"out: {out_file} exists, and a run never adds to a file\n"
+    assert err == f"out: {out_file} exists, and a run writes a new file only\n"
     assert lines == []
     assert out_file.read_text(encoding="utf-8") == "an earlier run\n"
+
+
+def test_a_folder_is_no_file_of_runs(directory: Path, tmp_path: Path) -> None:
+    code, lines, err = run_main(directory, tmp_path, "small")
+
+    assert (code, lines) == (2, [])
+    assert err == f"out: {tmp_path} exists, and a run writes a new file only\n"
 
 
 def test_a_missing_setting_exits_2(directory: Path, tmp_path: Path) -> None:

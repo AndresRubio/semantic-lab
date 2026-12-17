@@ -70,10 +70,14 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
   of runs before committing it. It writes one line for each run to the `--out` file,
   which must not exist, and prints one line for each model at the end. `--reply json` takes the
   query through Ollama's structured output where `fenced` takes it from a ```` ```sql ```` block.
-  It never asks the held-out questions. It exits 0, 1 when a model could not be loaded or the
-  one before it could not be unloaded, Postgres is down, a query ended the connection or the
-  question files cannot be read,
-  and 2 on a bad argument, a missing setting or an `--out` file that exists.
+  It never asks the held-out questions, and `--questions-dir` changes the folder of the
+  question files. Each model is asked to leave Ollama's memory when its questions are asked.
+  A run that is cut short still prints the line of each model asked, marked `cut short`, and
+  a run that wrote no line leaves no file. It exits 0, 1 when a model could not be loaded or
+  could not be unloaded, Postgres is down, a query ended the connection, the run was
+  interrupted, the question files cannot be read or the `--out` file cannot be written,
+  and 2 on a bad argument, a model named twice, a missing setting or an `--out` path that
+  exists.
   The runs behind the figures in `measured-facts.md` are in `questions/baseline/`, and the three
   models there took about 40 minutes for both reply forms.
 
