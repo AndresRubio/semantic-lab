@@ -17,8 +17,10 @@ none.
 
 ## Cube's metadata endpoint
 
-The endpoint returns each member's `meta`. `tests/semantic/test_cube_meta_db.py` passes
-against `cubejs/cube:v1.8.26`.
+The endpoint returns each member's `meta`. `tests/semantic/test_cube_meta_db.py` held this
+against `cubejs/cube:v1.8.26` until unit 5 removed it, and
+`test_meta_returns_each_members_meta` in `tests/semantic/test_client_db.py` now holds the same
+fact through the client.
 
 ## Neo4j Community and writes
 
@@ -60,7 +62,9 @@ these through `read` raised `QueryError`, and the driver's own error had the cod
 The design did not expect this one. With `CUBEJS_DEV_MODE=false`, Cube failed `/readyz` and
 asked for Cube Store. The Cube documentation gives `cubestore` as the production default of
 `CUBEJS_CACHE_AND_QUEUE_DRIVER`. `compose.yaml` sets it to `memory`, so the stack stays at three
-containers. Unit 5 should look at this again when real queries run.
+containers. Unit 5 ran its queries on `memory` and kept it. What that costs is under "The
+semantic layer (unit 5)": Cube keeps results in its own memory and served a cached one for
+about 25 s after the rows changed.
 
 ## Memory
 
@@ -79,7 +83,8 @@ is loaded.
 ## Smoke command
 
 Against that stack the smoke command printed four `ok` lines: postgres, neo4j, cube (with one
-cube) and ollama (with the model present).
+cube) and ollama (with the model present). Unit 5 replaced that one cube with the real model,
+and on 2026-12-17 the cube line read `10 cubes, 4 views` on the test stack.
 
 ## Tool calls from the local model
 
@@ -197,7 +202,8 @@ The command reports 442 triples for the four taxonomies and 360 for `ontology.tt
 holds 14 classes and 50 properties and names 63 distinct Postgres columns. The default seed's
 whole dataset exports to 666,094 triples in 6.2 s, and with the 442 taxonomy triples the data
 graph holds 666,536. The first 200 orders with the rows they name give a data graph of 17,767
-triples.
+triples. Unit 5 added `sl:margin`, and on 2026-12-17 the command reported 366 triples for
+`ontology.ttl` and a mapping of 14 classes and 51 properties that still names 63 columns.
 
 `python -m semantic_lab.commands.ontology` took 4.43 s of wall time for all four checks on the
 first 200 orders. With `--full` it took 116.28 s on the 666,536 triples and conformed. The test
@@ -270,9 +276,9 @@ A question counts for a model when its answer was right with every seed:
 | `qwen2.5-coder:7b` | 1 of 8 | 0 of 8 | 5.1 |
 | `gemma4:latest` | 3 of 8 | 2 of 8 | 42.8 |
 
-The tool now asks the 14 development questions of `questions/dev.toml`, the eight of that day and
-six path questions, so a new run is no like-for-like repeat of the runs in
-`questions/baseline/`.
+The tool now asks the 18 development questions of `questions/dev.toml`, the eight of that day,
+six path questions and the four development questions of unit 5, so a new run is no
+like-for-like repeat of the runs in `questions/baseline/`.
 
 The 72 fenced runs took 21 minutes of model time and the 72 JSON runs 18. The longest prompt
 was 2,160 tokens for the qwen models and 2,434 for `gemma4`, and the longest answer 2,656
@@ -481,3 +487,133 @@ Facts about the server that the design had left open. They come from a spike on 
   against 2.8 to 6.9 s over six runs with them. The constraint's index is what makes the `MATCH` on
   `code` fast. That figure came from a script that is not in the repository, and the rebuild has
   not been run without the constraints since.
+
+## The semantic layer (unit 5)
+
+Measured on 2026-12-17 on the same Mac, on the test stack (`semantic-lab-test`), never the
+development stack, with the default seed, `cubejs/cube:v1.8.26` and `postgres:17.12`. The stack
+was started with `docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env up -d`,
+the smoke command printed three `ok` lines on its first run, with the cube line
+`10 cubes, 4 views`, and then the seed command and the graph command ran once each. The load
+average read 4.3 to 4.5 before the runs. Unless an entry names another source, a figure here is
+printed by the command the entry names.
+
+- `/usr/bin/time -p uv run --env-file tests/stack.env python -m semantic_lab.commands.questions`
+  printed 27 `ok` lines and exited 0 in 3.18 s of wall time (0.48 s of user time), on a Cube
+  that had answered no query since it started. A second run right after took 1.22 s.
+  The 21 questions of unit 4 took 1.98 s, with no Cube query among them.
+- Memory: `docker stats --no-stream` right after the first `questions` run showed Cube at
+  194.9 MiB, Postgres at 42.73 MiB and Neo4j at 1.543 GiB. After the second run Cube stood at
+  199.1 MiB. The spike before this unit saw Cube at 132.8 MiB with a throwaway model, and the
+  graph's reading of 2026-12-16 had it at 93.97 MiB with the one `healthcheck` cube.
+- `/usr/bin/time -p uv run python -m semantic_lab.commands.ontology` took 4.22 s of wall time
+  while the mutation tool below ran beside it. Its lines read `442 triples`, `366 triples`,
+  `14 classes, 51 properties, 63 columns, 12 labels, 15 relationship types, 41 cube members`
+  and `17767 triples from the first 200 orders`. `mapping.yaml` has 65 entries, and each has a
+  `postgres`, a `neo4j` and a `cube` key. 21 entries list Cube members and 44 say `cube: none`.
+  `sl:sells` and `sl:margin` say `neo4j: none`, and `sl:margin` alone says `postgres: none`.
+- The mutation tool, `/usr/bin/time -p uv run python -m tests.support.mutate_mapping`, took
+  92.57 s of wall time (91.50 s of user time) and printed `1275 swaps of two properties: 1241 by
+  the mapping check, 5 by the export, 26 by the data shapes, 3 unnoticed`, with the same three
+  unnoticed as before (`city` with `country`, `destinationPort` with `originPort`, `pricePerKg`
+  with `weightKg`). The 50 swaps more than on 2026-12-16 are those of `sl:margin` with each other
+  property, and the mapping check refuses 50 more. It printed `268 lines deleted: 266 by the
+  reader, 2 by the mapping check` and `268 lines repeated: 268 by the reader`. The 68 lines more
+  than the 200 of 2026-12-16 are the 65 `cube` lines and the other three lines of the entry of
+  `sl:margin`. The tool still swaps the Postgres targets only, so no swap of two Cube targets
+  was tried.
+
+The SQL Cube compiles for the Cube query of `hierarchy-kg-fruity-2025` came from
+`/cubejs-api/v1/sql`, read by a scratch script that signed its token with
+`semantic_lab.semantic.token` and was not kept. This is its core, with the long aliases and the
+date filter cut:
+
+```sql
+SELECT sum("order_lines_key_order_lines".kg) "order_lines__kg"
+FROM (SELECT DISTINCT "order_lines_key_order_lines".order_code || '/' || "order_lines_key_order_lines".line_no "order_lines__id"
+  FROM order_line AS "order_lines_key_order_lines"
+  LEFT JOIN sales_order AS "order_lines_key_orders" ON ...
+  LEFT JOIN product AS "order_lines_key_products" ON ...
+  LEFT JOIN (select note.product_code, closure.ancestor_key as flavour_key, ...) AS "order_lines_key_product_flavours"
+    ON "order_lines_key_products".code = "order_lines_key_product_flavours".product_code
+  WHERE ... AND ("order_lines_key_product_flavours".flavour_key = $3)) AS "keys"
+LEFT JOIN order_line AS "order_lines_key_order_lines"
+  ON "keys"."order_lines__id" = "order_lines_key_order_lines".order_code || '/' || "order_lines_key_order_lines".line_no
+```
+
+The join to the flavours is one to many, so Cube first collects the distinct primary keys of
+the order lines that pass the filter and then sums the kilograms of those lines, joined back by
+the key. A line whose product has two fruity notes comes out of the inner join twice and stands
+in `keys` once. This is why every cube needs a primary key. The parameter `$3` was
+`flavour.fruity`, and the year's ends went in as `2025-01-01T00:00:00.000Z` and
+`2025-12-31T23:59:59.999Z`. Cube added `LIMIT 10000` to a query that named no limit.
+`test_a_flavour_filter_takes_every_note_under_it_and_counts_each_line_once` in
+`tests/semantic/test_model_db.py` holds the result: 168,996 kg over 18,646 lines.
+
+The plan of unit 5 took the facts below from a spike on 2026-12-17. The spike ran under a
+project name of its own (`semantic-lab-spike5`, ports 5442 and 4002) with a throwaway model,
+and its scripts were not kept. Each entry says what holds it now:
+
+- `/cubejs-api/v1/meta` lists cubes and views in one `cubes` array, each with the `type` `cube`
+  or `view`. `test_cube_compiles_the_cubes_and_the_views_the_reader_found` in
+  `tests/semantic/test_model_db.py` holds it.
+- A view member is named `<view>.<name>`, carries the `meta` of the cube member it includes and
+  names that member in `aliasMember`, so `meta.iri` is written once, on the cube.
+  `test_every_view_member_names_the_cube_member_the_reader_says_with_its_iri` holds it.
+- A primary-key dimension is absent from `/meta`.
+  `test_every_cube_member_cube_shows_is_the_readers_and_only_the_primary_keys_are_hidden`
+  holds it. A query that names one is refused with `You requested hidden member`, and no test
+  holds that. On 2026-12-17 a scratch script that was not kept saw Cube refuse
+  `{"dimensions": ["lots.code"]}` with HTTP 500 and that message, where a query that names no
+  cube is HTTP 400. The client turns only HTTP 400 into `QueryError`, so the `questions` command
+  would end its run on such a query where it gives a refused query its own `ERROR` line. A view
+  that includes the key under an alias shows it and can be queried by it: `origin_sales.lot` is
+  `lots.code`, and the Cube query of `mixed-revenue-of-recalled-lots` groups by it in
+  `test_the_stored_answers_match_the_seeded_database_the_graph_and_cube` in
+  `tests/commands/test_questions_db.py`.
+- Cube returns `meta` as written and expands no prefix. The model writes every IRI in full, so
+  no test sends a prefix, and the spike's script was not kept.
+- Every question in the spike's table of answers now has a reference Cube query on the real
+  model, and `test_the_stored_answers_match_the_seeded_database_the_graph_and_cube` holds that
+  each gives its stored answer: the quarter as a string dimension, the orders by segment, the
+  top five customers, the organic lots, the fruity kilograms, the revenue by country and by
+  continent, the margin by process, the honey kilograms and the average order value. Three tests of
+  `tests/semantic/test_model_db.py` also hold the three rules straight through `Cube.load`:
+  96 organic lots of 2025 and 118 that are not, the fruity kilograms over 18,646 lines, and the
+  honey kilograms of 2024.
+- A number arrives as text with every digit Postgres gave, a boolean as a JSON boolean, and a
+  time dimension with a granularity as `'2025-01-01T00:00:00.000'`. The reply's `annotation`
+  gives each member's `type`. With a fake Cube,
+  `test_a_number_member_becomes_a_decimal_with_the_digits_of_its_text` and
+  `test_a_null_a_boolean_a_string_and_a_time_stay_as_they_are` in
+  `tests/semantic/test_client.py` hold how the client reads each form. Against Cube,
+  `test_load_gives_the_count_of_the_orders_as_a_decimal` holds a count read as a `Decimal`
+  through its annotation, and `test_a_lot_is_organic_at_harvest_when_a_certification_covers_the_date`
+  holds a boolean. No test asks the real Cube for a granularity, and no reference query uses one.
+- The stored answer of the honey question is 80,339.583 and Cube's sum is 80,339.5825.
+  `test_a_process_filter_takes_its_grades_and_sales_are_attributed_by_share` rounds Cube's sum
+  half up to three places and compares it with the stored answer, and
+  `test_from_cube_rounds_half_up_to_the_columns_places` in `tests/evals/test_reference.py`
+  holds the rounding of `80339.58250` to `80339.583`. The margin of 5e-12 by which the scorer's
+  float comparison let the sum through came from the spike's script and is not kept.
+- A query Cube refuses is HTTP 400 with `{"error": ...}`:
+  `test_a_query_that_names_no_cube_is_refused` in `tests/semantic/test_client_db.py` holds it.
+  A wrong token is HTTP 403: `test_a_token_signed_with_another_secret_is_refused_with_http_403`
+  holds it. No token is HTTP 403 as well: on 2026-12-17 the scratch script that asked for
+  `lots.code` saw it with `Authorization header isn't set`, and no test holds it. A model that
+  does not compile leaves `/readyz` at 200 and makes `/meta` and `/load` answer HTTP 500 with
+  "Compile errors". The tests of `tests/semantic/test_client.py` hold how the client reads such
+  a 500, and no test breaks the real model.
+- A query that ran 12 s came back as HTTP 200 with `{"error": "Continue wait"}` after 13.8 s,
+  and the same request sent again returned the rows. With a fake Cube,
+  `test_continue_wait_is_asked_again_with_a_fresh_token_and_the_later_rows_come_back` and
+  `test_a_cube_that_never_stops_saying_continue_wait_raises_once_the_timeout_has_passed` hold
+  that `load` asks again. The 13.8 s is not kept, and no test makes the real Cube wait.
+- In production mode Cube does not read a changed model file. A restart of the container does,
+  and `/readyz` answered 200 within 2 s of it. Not kept.
+- Cube caches a result. After a row was added to `sales_order`, the same count query still gave
+  the old number 12 s later and the new one at the next reading, about 25 s after the write. A
+  query that had never run saw the new row at once. `renewQuery` inside the query is refused.
+  Not kept: a test would have to wait out a window that was read once, so `AGENTS.md` tells a
+  person to wait or to restart Cube after a reseed instead.
+- The Cube container stood at 132.8 MiB with the spike's model. The reading above replaces it.
