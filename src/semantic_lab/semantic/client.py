@@ -43,13 +43,15 @@ class Result:
 @dataclass(frozen=True)
 class Cube:
     """Cube's REST API at `url`. Each request carries a token signed with `secret` for the
-    second `clock` gives, and `load` waits through `sleep` while Cube says "Continue wait"."""
+    second `clock` gives, and `load` waits through `sleep` while Cube says "Continue wait".
+    `monotonic` times that wait, so it ends on time whatever the wall clock of `clock` does."""
 
     http: httpx.Client
     url: str
     secret: str = field(repr=False)
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
+    monotonic: Callable[[], float] = time.monotonic
 
     def ready(self) -> None:
         """Return when `/readyz` answers HTTP 200. Any other answer, or none, raises
@@ -75,9 +77,9 @@ class Cube:
 
         Cube answers a query that runs long with "Continue wait", and the same request sent
         again returns the rows once they are ready. `load` asks again until `timeout` seconds
-        have passed by `clock`. A query Cube refuses raises `QueryError`; any other failure
+        have passed by `monotonic`. A query Cube refuses raises `QueryError`; any other failure
         raises `ServiceError`."""
-        started = self.clock()
+        started = self.monotonic()
         while True:
             response = self._send("load", "POST", "/cubejs-api/v1/load", {"query": dict(query)})
             body = self._body("load", response)
@@ -88,7 +90,7 @@ class Cube:
             if response.status_code != 200 or not isinstance(body, dict):
                 raise self._failure("load", response, body)
             if body.get("error") == CONTINUE_WAIT:
-                if self.clock() - started >= timeout:
+                if self.monotonic() - started >= timeout:
                     raise ServiceError(
                         f"load: Cube still said {CONTINUE_WAIT} after {timeout:g} s"
                     )

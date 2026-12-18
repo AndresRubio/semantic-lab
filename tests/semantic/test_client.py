@@ -32,9 +32,19 @@ class FakeTime:
     def clock(self) -> float:
         return self.now
 
+    def monotonic(self) -> float:
+        return self.now
+
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.now += seconds
+
+
+class StoppedWallClock(FakeTime):
+    """A wall clock that stands still, as the one the smoke probe gives the client does."""
+
+    def clock(self) -> float:
+        return START
 
 
 def _cube(handler: Handler, time: FakeTime | None = None) -> Cube:
@@ -45,6 +55,7 @@ def _cube(handler: Handler, time: FakeTime | None = None) -> Cube:
         SECRET,
         clock=time.clock,
         sleep=time.sleep,
+        monotonic=time.monotonic,
     )
 
 
@@ -169,6 +180,17 @@ def test_a_cube_that_never_stops_saying_continue_wait_raises_once_the_timeout_ha
     assert time.now - START >= 5.0
     assert time.now - START < 5.0 + max(time.sleeps)
     assert len(seen) == len(time.sleeps) + 1
+
+
+def test_the_wait_ends_on_time_when_the_wall_clock_stands_still() -> None:
+    time = StoppedWallClock()
+    with pytest.raises(ServiceError) as raised:
+        _cube(lambda request: httpx.Response(200, json={"error": "Continue wait"}), time).load(
+            QUERY, timeout=5.0
+        )
+
+    assert str(raised.value) == "load: Cube still said Continue wait after 5 s"
+    assert sum(time.sleeps) < 5.0 + max(time.sleeps)
 
 
 def test_load_waits_for_the_load_timeout_unless_told_otherwise() -> None:

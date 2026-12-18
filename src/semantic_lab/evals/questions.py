@@ -108,7 +108,26 @@ def _cube_query(query: object, label: str) -> dict[str, object]:
         named = named or bool(value)
     if not named:
         raise QuestionError(f"question {label}: cube query names no measures and no dimensions")
+    _json_only(query, "cube query", label)
     return query
+
+
+def _json_only(value: object, where: str, label: str) -> None:
+    """Refuse a value JSON cannot hold, since the query is sent to Cube as JSON. TOML also
+    writes dates, times, `inf` and `nan`, and a date without its quotes is an easy slip."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _json_only(item, f"{where} {key}", label)
+    elif isinstance(value, list):
+        for position, item in enumerate(value, 1):
+            _json_only(item, f"{where} item {position}", label)
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise QuestionError(f"question {label}: {where} is {value}, which JSON cannot hold")
+    elif not isinstance(value, str | int | float):
+        raise QuestionError(
+            f"question {label}: {where} is a {type(value).__name__}, which JSON cannot hold; "
+            "write it as a string"
+        )
 
 
 def _cube(raw: dict[str, object], columns: tuple[str, ...], label: str) -> CubeReference | None:

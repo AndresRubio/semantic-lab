@@ -83,6 +83,7 @@ def problems(mapping: Mapping, ontology: Ontology, model: SemanticModel) -> tupl
         *_iri_problems(mapping, ontology, model),
         *_listing_problems(mapping, ontology, model),
         *_key_problems(model),
+        *_join_problems(model),
         *_view_problems(model),
     ]
     return tuple(sorted(found))
@@ -157,6 +158,18 @@ def _key_problems(model: SemanticModel) -> list[str]:
         elif len(keys) > 1:
             lines.append(f"cube {cube.name} has {len(keys)} primary keys: {', '.join(keys)}")
     return lines
+
+
+def _join_problems(model: SemanticModel) -> list[str]:
+    """Each join must name a cube, whether a view follows it or not: Cube compiles no model
+    that holds a join to a cube it does not have."""
+    names = {cube.name for cube in model.cubes}
+    return [
+        f"cube {cube.name} joins {name}, which is no cube"
+        for cube in model.cubes
+        for name in cube.joins
+        if name not in names
+    ]
 
 
 def _view_problems(model: SemanticModel) -> list[str]:

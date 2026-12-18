@@ -199,6 +199,42 @@ def test_load_refuses_a_cube_reference_with(tmp_path: Path, case: str) -> None:
     assert len(str(raised.value).splitlines()) == 1
 
 
+DATE_RANGE = 'dateRange = ["2025-01-01", "2025-12-31"]'
+
+
+@pytest.mark.parametrize(
+    ("written", "reason"),
+    [
+        (
+            "dateRange = [2025-01-01, 2025-12-31]",
+            "cube query timeDimensions item 1 dateRange item 1 is a date, which JSON cannot "
+            "hold; write it as a string",
+        ),
+        (
+            DATE_RANGE + ", limit = inf",
+            "cube query timeDimensions item 1 limit is inf, which JSON cannot hold",
+        ),
+        (
+            DATE_RANGE + ", limit = nan",
+            "cube query timeDimensions item 1 limit is nan, which JSON cannot hold",
+        ),
+    ],
+)
+def test_a_cube_query_value_json_cannot_hold_is_refused(
+    tmp_path: Path, written: str, reason: str
+) -> None:
+    text = TWO_COLUMNS + CUBE.replace(DATE_RANGE, written)
+    with pytest.raises(QuestionError) as raised:
+        questions.load(write(tmp_path, text))
+    assert str(raised.value) == f"question metric-one: {reason}"
+
+
+def test_a_cube_query_may_hold_whole_numbers_fractions_and_booleans(tmp_path: Path) -> None:
+    text = TWO_COLUMNS + CUBE + "limit = 5\nungrouped = false\nshare = 0.5\n"
+    query = reference_of(tmp_path, text).query
+    assert (query["limit"], query["ungrouped"], query["share"]) == (5, False, 0.5)
+
+
 def test_kinds_are_the_four_the_design_names() -> None:
     assert questions.KINDS == ("metric", "path", "hierarchy", "mixed")
 

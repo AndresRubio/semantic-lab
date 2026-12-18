@@ -285,6 +285,14 @@ def test_a_join_path_that_goes_against_a_join_is_refused() -> None:
     )
 
 
+def test_a_join_to_a_cube_the_model_lacks_is_refused_though_no_view_follows_it() -> None:
+    lots = next(cube for cube in SMALL.cubes if cube.name == "lots")
+    joined = dataclasses.replace(lots, joins=(*lots.joins, "cooperative"))
+    cubes = tuple(joined if cube is lots else cube for cube in SMALL.cubes)
+    model = dataclasses.replace(SMALL, cubes=cubes)
+    assert check(model=model) == ("cube lots joins cooperative, which is no cube",)
+
+
 def test_a_view_part_with_no_join_path_is_refused() -> None:
     model = with_parts(SMALL, ViewPart((), (Include("code", "lot"),)))
     assert check(model=model) == ("view lot_supply has a part with no join path",)

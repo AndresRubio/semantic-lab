@@ -246,8 +246,9 @@ domain, and the third check refuses a member with no `meta.iri`, an IRI that is 
 term, a member that the entry of its IRI does not list, and a member of a kind its term cannot
 take. A class takes count measures and primary-key dimensions, an object property takes
 dimensions, a primary key among them, and a datatype property takes the other measures and the
-dimensions that are no primary key. It also refuses a cube with no primary key or with two, and
-a view whose join path follows no join or that includes a member its cube does not have. The
+dimensions that are no primary key. It also refuses a cube with no primary key or with two, a
+join that names no cube, and a view whose join path follows no join or that includes a member
+its cube does not have. The
 first check refuses a member listed under two terms and a property that has no target in any
 store, and the Neo4j check refuses a Neo4j target on a property with `postgres: none`, because
 the graph is a projection of the Postgres rows. The part that needs a running Cube is in
