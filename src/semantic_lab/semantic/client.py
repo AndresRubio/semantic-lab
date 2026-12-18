@@ -21,6 +21,7 @@ PAUSE_SECONDS = 1.0  # between two requests of load while Cube says "Continue wa
 
 CONTINUE_WAIT = "Continue wait"
 HIDDEN = "***"
+HIDDEN_MEMBER_PREFIXES = ("Error: You requested hidden member", "You requested hidden member")
 ANNOTATED = ("measures", "dimensions", "timeDimensions")
 # Postgres prints a number as digits with an optional fraction, and a float with an exponent.
 # Decimal alone would also take spaces, underscores, NaN and infinities.
@@ -83,10 +84,9 @@ class Cube:
         while True:
             response = self._send("load", "POST", "/cubejs-api/v1/load", {"query": dict(query)})
             body = self._body("load", response)
-            if response.status_code == 400 and isinstance(body, dict):
-                error = body.get("error")
-                if isinstance(error, str):
-                    raise QueryError(_line(error, self._hidden(response)))
+            refusal = _refusal(response.status_code, body)
+            if refusal is not None:
+                raise QueryError(_line(refusal, self._hidden(response)))
             if response.status_code != 200 or not isinstance(body, dict):
                 raise self._failure("load", response, body)
             if body.get("error") == CONTINUE_WAIT:
@@ -152,6 +152,18 @@ class Cube:
 
     def _hidden(self, response: httpx.Response) -> tuple[str, ...]:
         return (self.secret, response.request.headers.get("Authorization", ""))
+
+
+def _refusal(status: int, body: object) -> str | None:
+    """The error text when Cube refused the query itself. Every HTTP 400 with an error text is
+    one. Cube answers a hidden member, a primary key for one, with HTTP 500 and no error type,
+    so that one text counts as well; every other HTTP 500 is Cube's own failure."""
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, str):
+        return None
+    if status == 400 or (status == 500 and error.startswith(HIDDEN_MEMBER_PREFIXES)):
+        return error
+    return None
 
 
 def _types(annotation: object) -> dict[str, object]:

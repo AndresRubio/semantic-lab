@@ -142,6 +142,55 @@ def test_a_query_cube_refuses_raises_query_error_on_one_line() -> None:
     assert str(raised.value) == "Error: Cube 'nothing' not found for path x"
 
 
+HIDDEN_MEMBER = (
+    "Error: You requested hidden member: 'lots.code'. Please make it visible using "
+    "`public: true`.\nPlease note primaryKey fields are `public: false` by default: "
+    "https://cube.dev/docs/schema/reference/joins#parameters-primary-key"
+)
+
+
+@pytest.mark.parametrize("error", [HIDDEN_MEMBER, HIDDEN_MEMBER.removeprefix("Error: ")])
+def test_a_hidden_member_cube_answers_with_http_500_is_a_refused_query(error: str) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(500, json={"error": error})
+
+    with pytest.raises(QueryError) as raised:
+        _cube(handler).load({"dimensions": ["lots.code"]})
+
+    assert "\n" not in str(raised.value)
+    assert "hidden member: 'lots.code'" in str(raised.value)
+    _assert_safe(raised.value, seen)
+
+
+def test_a_hidden_member_error_that_echoes_the_secret_and_the_token_has_both_blanked() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        header = request.headers["Authorization"]
+        return httpx.Response(
+            500, json={"error": f"You requested hidden member: 'a.b' {SECRET} {header}"}
+        )
+
+    with pytest.raises(QueryError) as raised:
+        _cube(handler).load(QUERY)
+
+    assert str(raised.value) == "You requested hidden member: 'a.b' *** ***"
+    _assert_safe(raised.value, seen)
+
+
+@pytest.mark.parametrize(
+    "error",
+    ["Compile errors:\norders: bad sql", "TypeError: array?.some is not a function"],
+)
+def test_any_other_http_500_stays_a_service_error(error: str) -> None:
+    with pytest.raises(ServiceError):
+        _cube(_reply(httpx.Response(500, json={"error": error}))).load(QUERY)
+
+
 def test_continue_wait_is_asked_again_with_a_fresh_token_and_the_later_rows_come_back() -> None:
     seen: list[httpx.Request] = []
     replies = [

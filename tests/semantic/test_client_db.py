@@ -51,6 +51,25 @@ def test_load_gives_the_count_of_the_orders_as_a_decimal(
 
 
 @pytest.mark.db
+def test_a_hidden_primary_key_is_refused_as_a_dimension_and_open_as_a_filter(
+    seeded: Settings, http: httpx.Client
+) -> None:
+    cube = Cube(http, seeded.cube_url, seeded.cube_secret)
+
+    with pytest.raises(QueryError) as raised:
+        cube.load({"dimensions": ["lots.code"]})
+    assert "hidden member: 'lots.code'" in str(raised.value)
+
+    result = cube.load(
+        {
+            "measures": ["lots.count"],
+            "filters": [{"member": "lots.code", "operator": "equals", "values": ["L-0417"]}],
+        }
+    )
+    assert len(result.rows) == 1
+
+
+@pytest.mark.db
 def test_a_query_that_names_no_cube_is_refused(stack: Settings, http: httpx.Client) -> None:
     with pytest.raises(QueryError) as raised:
         Cube(http, stack.cube_url, stack.cube_secret).load({"measures": ["nothing.rows"]})
