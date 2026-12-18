@@ -88,20 +88,24 @@ and on 2026-12-17 the cube line read `10 cubes, 4 views` on the test stack.
 
 ## Tool calls from the local model
 
-`tests/agent/test_tool_call_model.py` asks `qwen2.5-coder:7b` through `/api/chat` (Ollama
-0.40.16, temperature 0, seed 7) for "Revenue by origin country for 2025, by quarter." with the
-`cube_query` tool. It failed on all three runs with the same reply. The model put its call in
+On 2026-11-16 a test asked `qwen2.5-coder:7b` through `/api/chat` (Ollama 0.40.16, temperature
+0, seed 7) for "Revenue by origin country for 2025, by quarter." with the `cube_query` tool
+passed in `tools`. It failed on all three runs with the same reply. The model put its call in
 `message.content` as JSON text and left `message.tool_calls` empty:
 
 ```json
 {"role": "assistant", "content": "{\"name\": \"cube_query\", \"arguments\": {\"dimensions\": [\"origin_country\"], \"measures\": [\"revenue\"], \"time\": {\"dimension\": \"quarter\", \"granularity\": \"quarter\", \"date_range\": [\"2025\"]}}}"}
 ```
 
-The agent loop reads only `tool_calls`, so this reply counts as no call. The member names it
-chose (`revenue`, `origin_country`) are its own guesses, since the test's tool description names
-no members. Unit 6 has to decide whether to
-parse tool calls out of `content`, to try `gemma4`, or to change the tool description. The
-test stays as written until then.
+That test, `tests/agent/test_tool_call_model.py`, is gone. Unit 6 takes the call through
+Ollama's structured output, so a reply is read from `message.content` whatever the model does
+with `tool_calls`: see "The agent (unit 6)" for what that cost and gained.
+`tests/agent/test_ollama_model.py` replaces it. It asks the model named in the settings,
+`qwen2.5-coder:7b` on the test stack, for the first call of `metric-revenue-by-quarter-2025`
+with the specs of `cube_meta`, `cube_query` and `final_answer`, and requires a call to one of
+the three, a reply that was not cut short and a successful unload. On 2026-12-19, with Ollama
+0.40.24, `uv run --env-file tests/stack.env pytest -m model -q` printed `1 passed, 2270
+deselected in 8.89s`.
 
 ## The seed (unit 2)
 
@@ -280,6 +284,15 @@ The tool now asks the 18 development questions of `questions/dev.toml`, the eigh
 six path questions and the four development questions of unit 5, so a new run is no
 like-for-like repeat of the runs in `questions/baseline/`.
 
+The text of `metric-organic-lots-2025` was reworded on 2026-12-17, so a new run's prompt for
+that question differs from the one of the 2026-12-09 record: 2,125 tokens for the qwen models
+against 2,115. On 2026-12-19 `python -m tests.support.sql_baseline --reply fenced` ran
+`qwen2.5-coder:3b` against the test stack for the 18 development questions and the seeds 7, 8
+and 9. Of the 24 lines it wrote for the eight questions of the record, 21 have the same query
+and the same outcome as the record. The other 3 are the lines of the reworded question: the same
+outcome (`wrong_rows`, one row against one stored) and another query. The file of that run was
+not kept. The files in `questions/baseline/` are dated records and nothing rewrites them.
+
 The 72 fenced runs took 21 minutes of model time and the 72 JSON runs 18. The longest prompt
 was 2,160 tokens for the qwen models and 2,434 for `gemma4`, and the longest answer 2,656
 tokens, with `gemma4`'s reasoning counted in it.
@@ -343,13 +356,21 @@ the tool's connection it is refused with `ReadOnlySqlTransaction`.
 `tests/support/test_sql_baseline_db.py` holds each of these, and ten queries with a semicolon
 in text, in a name or in a comment, which all run.
 
-The read-only transaction is no sandbox. The test stack connects as the role its container was
-created with, which is a superuser, and on 2026-12-10 the tool's own `run` returned the
-container's host name for `select pg_read_file('/etc/hostname')` and the start of the role's
-password hash for a query on `pg_authid` (called by hand, not kept). A model's query can read
-whatever the server can, and its rows go into the file of runs. So the tool is for a throwaway
-stack, and a file of runs is read before it is committed. The read-only role the design gives
-`sql_query` belongs to unit 6.
+The read-only transaction is no sandbox. Until 2026-12-19 the tool connected as the role its
+container was created with, which is a superuser on the test stack, and on 2026-12-10 the tool's
+own `run` returned the container's host name for `select pg_read_file('/etc/hostname')` and the
+start of the role's password hash for a query on `pg_authid` (called by hand, not kept). A
+model's query could read whatever the server can, and its rows go into the file of runs. Since
+2026-12-19 the tool reads through `agent.tools.sql` and connects as the reader role of unit 6,
+which `pg_authid` and `pg_read_file` refuse: see "The agent (unit 6)". The tool still runs
+against a throwaway stack, and a file of runs is read before it is committed, because that
+role reads the 17 tables whole.
+
+The moves of that day changed what the tool cuts. The paragraphs below describe the tool of
+2026-12-09 to 2026-12-16, which stopped a result at 201 rows or 1,000,000 characters. Through
+`agent.tools.sql` a result is cut at 200 rows or 6,000 characters, one budget of 30 seconds
+covers the whole read, and a cut result is the outcome `wrong_rows` with no rows in the run's
+line, where the old tool kept the 201 rows when only the row cap had been reached.
 
 The reading of a result stops at 201 rows, or at the row that takes it past 1,000,000
 characters: `select * from order_line, lot` is cut at 201 rows, and
@@ -629,3 +650,209 @@ Two things no test and no data hold, as read on 2026-12-17:
 - The Cube check of the mapping judges a member's kind against its term's kind, so a member
   tagged and listed under a wrong term of a fitting kind passes: `orders.value` tagged and
   listed under `sl:kg` in place of `sl:amount` would pass.
+
+## The agent (unit 6)
+
+Measured on 2026-12-19 on the same Mac, with Ollama 0.40.24, on the test stack
+(`semantic-lab-test`), never the development stack, with the default seed, the graph rebuilt and
+`python -m semantic_lab.commands.questions` printing `ok` for every question. Nothing else ran
+on the models: `ollama ps` listed none before each run of eight.
+
+Each of the sixteen runs was one command of this form, with the model, the profile, the
+question's `columns` from `questions/dev.toml` and the question's `text` from the same file:
+
+```bash
+uv run --env-file tests/stack.env python -m semantic_lab.commands.ask --model MODEL --profile PROFILE --columns COLUMNS --trace TRACE "TEXT"
+```
+
+The outcome, the steps and the seconds are the `end` line of the trace, and the largest prompt is
+the largest `prompt_tokens` of its `call` lines. The judging passed the rows of the `end` line to
+`scorer.is_correct` with the question and its stored answer. The sixteen commands and the
+judging ran from a scratch script that was not kept, so the form above is the record. The traces
+stayed outside git. A search of the traces and of the printed output for every password, secret
+and DSN of `tests/stack.env` found none. The model and the tools have the limits of the unit: 10
+steps, temperature 0, seed 7, a window of 16,384 tokens and thinking off.
+
+| Model | Question | Profile | Outcome | Steps | Seconds | Largest prompt | The stored answer |
+|---|---|---|---|---|---|---|---|
+| `qwen2.5-coder:7b` | `metric-orders-by-segment-2024` | `sql` | answered | 3 | 16.0 | 1,438 | yes |
+| `qwen2.5-coder:7b` | `metric-organic-lots-2025` | `sql` | `repeated_call` | 4 | 18.7 | 1,624 | no answer |
+| `qwen2.5-coder:7b` | `metric-revenue-by-quarter-2025` | `cube` | answered | 3 | 22.4 | 1,961 | yes |
+| `qwen2.5-coder:7b` | `metric-top-customers-kg-2025` | `cube` | answered | 4 | 20.6 | 2,014 | no |
+| `qwen2.5-coder:7b` | `path-lots-shipped-with-lot-0417` | `graph` | answered | 3 | 9.4 | 917 | no |
+| `qwen2.5-coder:7b` | `path-customers-of-lot-0417` | `graph` | answered | 3 | 9.0 | 920 | no |
+| `qwen2.5-coder:7b` | `hierarchy-kg-fruity-2025` | `cube+taxonomy` | `repeated_call` | 5 | 23.7 | 2,336 | no answer |
+| `qwen2.5-coder:7b` | `mixed-revenue-of-recalled-lots` | `full` | answered | 6 | 27.2 | 2,748 | no |
+| `gemma4:latest` | `metric-orders-by-segment-2024` | `sql` | answered | 6 | 19.9 | 2,070 | yes |
+| `gemma4:latest` | `metric-organic-lots-2025` | `sql` | answered | 3 | 8.9 | 1,757 | no |
+| `gemma4:latest` | `metric-revenue-by-quarter-2025` | `cube` | answered | 3 | 11.3 | 2,089 | yes |
+| `gemma4:latest` | `metric-top-customers-kg-2025` | `cube` | answered | 4 | 17.4 | 2,268 | yes |
+| `gemma4:latest` | `path-lots-shipped-with-lot-0417` | `graph` | answered | 3 | 9.9 | 994 | yes |
+| `gemma4:latest` | `path-customers-of-lot-0417` | `graph` | answered | 3 | 12.6 | 1,129 | yes |
+| `gemma4:latest` | `hierarchy-kg-fruity-2025` | `cube+taxonomy` | `repeated_call` | 6 | 15.1 | 2,431 | no answer |
+| `gemma4:latest` | `mixed-revenue-of-recalled-lots` | `full` | answered | 6 | 17.7 | 2,889 | no |
+
+`qwen2.5-coder:7b` answered 6 of 8 and was right on 2. `gemma4:latest` answered 7 of 8 and was
+right on 5. In the spike of 2026-12-18, `gemma4:latest` was right on 6 of the same 8 cases
+through Ollama's `tools` and on 4 through the strict schema with its thinking on, and 5 with its
+thinking off. The runs here use the schema and no thinking, with a longer system text and the
+tool rules of decisions 5 and 7, so its 5 of 8 matches the spike's figure for that form and
+stands one below the `tools` figure. One run of each case cannot tell a difference of one from
+chance. The first run of each model includes loading it, 16.0 s and 19.9 s. `ollama ps` read
+while each model was loaded gave `qwen2.5-coder:7b` at 5.5 GB and `gemma4:latest` at 3.3 GB, both
+100% on the GPU with a context of 16,384.
+
+What the traces show, read run by run:
+
+- `gemma4:latest` found the right number for `hierarchy-kg-fruity-2025`, 168,996, and sent it as
+  `[["168996"]]`. The tool refused the text, and the model sent the same call again and a third
+  time, which ends the run. So the rule that keeps a text out of a numeric column turned a right
+  query into no answer. No stored answer has such a text, and the model did not change the
+  call when told to write the number without quotes.
+- `gemma4:latest` on `mixed-revenue-of-recalled-lots` read the two recalled lots from the graph
+  and then sent one Cube query with two `equals` filters on the same dimension, one lot each.
+  Cube returned no rows and the model answered `[]`. Its first Cube query had named a member of
+  `quality_incident`, which the views do not list, and the tool said so in one line.
+- `gemma4:latest` answered 104 for `metric-organic-lots-2025` where the stored answer is 96.
+- `qwen2.5-coder:7b` sent a query that named the column `valid_until` where the table it read has
+  none, three times unchanged, on `metric-organic-lots-2025`. On `hierarchy-kg-fruity-2025` it
+  sent the same refused Cube query three times, with `origin_sales.kg` beside `sales.flavour_key`.
+- `qwen2.5-coder:7b` ordered the top customers over the first quarter only, so its five
+  customers are those of 2025-Q1. For `path-customers-of-lot-0417` it wrote a relationship type
+  the graph does not have, `PLACED_ORDER`, got no rows and answered with a sentence in one cell.
+  For `path-lots-shipped-with-lot-0417` it answered `[["L-0417"]]`, the lot the question leaves
+  out. For `mixed-revenue-of-recalled-lots` it answered one row holding the two column names.
+- The Neo4j driver printed a notification on stderr for the unknown relationship type, outside
+  the run's own lines. It holds no credential.
+
+Not run again here: the figures of the reply-form table of the spike (the form of the call for
+two sizes of `qwen2.5-coder` and `gemma4:latest`, 8 cases each). Their scratch loop was not
+kept, so the table is not repeated in this file. Unit 7's runner is what will give counts by
+profile and model, and its figures will replace the sixteen runs above.
+
+### Facts from the spike of 2026-12-18
+
+The plan of unit 6 took these from a spike on 2026-12-18 against the test stack with Ollama
+0.40.23. Its scripts were not kept. Each entry says what holds it now.
+
+The reader role:
+
+- A role with `pg_read_all_data` keeps its access after the rebuild and reads `pg_authid`: the
+  spike got the start of the owner's password hash through it. No test makes such a role.
+  `test_the_reader_belongs_to_no_role_that_reads_everything` and
+  `test_the_reader_cannot_reach_the_server_or_its_own_rights` in `tests/seed/test_load_db.py`
+  hold that the role the rebuild makes has no such membership and is refused `pg_authid`.
+- A role with a plain `grant select` on the tables loses every table at the rebuild, because
+  the rebuild drops them. Not kept. The rebuild repeats the grant after it creates the tables,
+  and `test_the_reader_counts_the_rows_and_still_does_after_a_second_rebuild` holds that the
+  reader reads the 17 tables after a second rebuild.
+- That role is refused `pg_authid`, `pg_shadow`, `pg_read_file`, `copy ... to program`,
+  `create extension`, `set role` and every write to a table: the same two tests and
+  `test_the_reader_cannot_change_a_table`.
+- Outside a read-only transaction the role can still `create temp table`, call
+  `lo_create(0)` and change its own password. Inside one, each is refused with
+  `ReadOnlySqlTransaction`, and
+  `test_a_read_only_transaction_stops_what_the_reader_may_still_do_outside_one` holds that. No
+  test holds that they succeed outside one, and the spike's script was not kept. Postgres gives
+  every role those rights over itself, so `sql_query` keeps every statement in a read-only
+  transaction.
+- `create role`, `alter role ... password` and `grant` are transactional: a password changed in a
+  transaction that rolled back still let the old one log in.
+  `test_a_failed_rebuild_keeps_the_password_the_reader_had` holds that.
+- `connection.pgconn.encrypt_password(password, user, "scram-sha-256")` gives a verifier that
+  `create role ... password` accepts, and the role logs in with the clear password.
+  `test_no_statement_of_the_rebuild_holds_the_password` holds that no statement of the rebuild
+  holds the clear one and that one holds a `SCRAM-SHA-256$` verifier.
+- By Postgres defaults the reader can also connect to the other databases of the server, execute
+  functions granted to `public` and read the catalogs, `pg_roles` and `pg_user` included. The
+  role names are visible and no password hash is.
+  `test_the_reader_sees_no_password_hash_in_the_catalogue_it_may_read` in
+  `tests/agent/tools/test_sql_db.py` holds that no hash shows in `pg_roles`. No test holds the
+  other rights, and the rebuild changes none of these defaults.
+- A statement timeout guards one statement. Through a server-side cursor each `FETCH` is one
+  statement, so ten rows of `pg_sleep(0.7)` passed a 2 s timeout, and a query whose first row
+  called `set_config('statement_timeout', '0', false)` slept its 6 s through on the second fetch.
+  The tool sets the timeout again before each fetch, to what is left of one budget.
+  `test_a_query_that_runs_past_the_budget_is_a_tool_error_in_under_4_seconds` in
+  `tests/agent/tools/test_sql_db.py` holds that all four of those forms end inside the budget.
+  The times of 0.7 s against 0.3 s to read 201 rows are not kept.
+
+Cube:
+
+- Cube answers a hidden primary key with HTTP 500 and a body that has no `type` key, and the same
+  key inside a filter is HTTP 200. `test_a_hidden_primary_key_is_refused_as_a_dimension_and_open_as_a_filter`
+  in `tests/semantic/test_client_db.py` holds both.
+- `measures` sent as a text and a limit of 50001 are HTTP 500 too, and an error of Postgres is HTTP
+  400. `test_a_mistake_of_the_model_that_cube_refuses_is_a_tool_error_and_never_a_service_failure`
+  in `tests/agent/tools/test_cube_db.py` holds that the mistakes it sends come back as a tool
+  error. The HTTP codes of the two 500 are not kept.
+- A date range of `["2025"]` is HTTP 200 with 36,901.83 euros where the year has 9,613,814.74.
+  Not kept. The tool refuses a range that is not two dates, and
+  `test_a_date_range_that_is_not_two_valid_dates_in_order_is_refused` in
+  `tests/agent/tools/test_cube.py` holds that offline.
+- Members of two views in one query are joined through their cubes and gave the right numbers in
+  three tries. Not kept.
+- With Postgres stopped, a Cube query that was not in its cache got `Continue wait` for 10 s and
+  then HTTP 400 with `ResourceRequest timed out (postgres#default)`, and `/meta` still answered
+  HTTP 200. Not kept. On 2026-12-18 the `ask` command met the same answer: the client reads every
+  HTTP 400 with an error text as a refused query, so the run went on at more than 40 s a step
+  until its step limit and did not end as `service_error`. That is a known fault, listed with the
+  other parked findings of the unit.
+
+Neo4j:
+
+- In a read transaction `CALL db.labels()`, `SHOW SETTINGS` and `TERMINATE TRANSACTIONS` run, and
+  `LOAD CSV FROM 'http://127.0.0.1:1/x.csv'` makes the server try the connection. The tests
+  `test_a_read_transaction_runs_a_procedure_so_the_refusal_is_the_only_gate`,
+  `test_a_read_transaction_runs_show_and_terminate_so_the_refusal_is_the_only_gate` and
+  `test_a_read_transaction_loads_a_file_so_the_refusal_is_the_only_gate` in
+  `tests/graph/test_query_db.py` hold each, and hold that `graph/query.read` refuses all of them.
+  The refusal names `SHOW` and `TERMINATE` as well as `CALL`, `LOAD` and `\u`, because
+  `TERMINATE TRANSACTIONS` runs in a read transaction.
+- Neo4j decodes `\uXXXX` before it parses, so `CALL db.labels()` ran as `CALL`. The test
+  with `\\u0043ALL dbms.components()` in the same file holds that `read` refuses it.
+  `LOAD/**/CSV` is still `LOAD CSV`, and `\U00000043ALL`, `\uu0043ALL` and `CA/**/LL` are syntax
+  errors. `test_a_text_the_refusal_passes_with_call_glued_to_a_word_is_a_syntax_error` holds
+  `\U00000043ALL`, and `tests/graph/test_query.py` holds offline that `refusal` turns away
+  `LOAD/**/CSV` and `\uu0043ALL`. No test holds that `CA/**/LL` is a syntax error.
+- Reading stops early without cost: 201 rows of `MATCH (a:Order), (b:Order)` came back in 0.08 s
+  when the loop over the result broke at 201. `test_a_limit_stops_the_read_one_row_past_it`
+  holds that the read stops one row past the limit. The 0.08 s is not kept.
+
+Sizes and tokens, all from the spike and not kept:
+
+- In characters: the four views of `/meta` as one line a member 4,584, and 6,873 with each
+  member's IRI. The ten cubes and four views 8,170. The raw `/meta` 35,299. The schema of the 17
+  tables 4,312. The graph schema 1,443. 200 rows of seven columns of `order_line` as JSON 9,666,
+  200 customers with two numbers 7,984 and all 70 concepts with their narrower keys 13,628.
+- The same texts in tokens, as `prompt_eval_count` of a request that holds one of them, for
+  `gemma4:latest` and then `qwen2.5-coder:7b`: the four views 1,152 and 1,000, the schema of the
+  tables 1,198 and 966, the graph schema 438 and 428, 200 rows of seven columns 8,390 and 8,384,
+  200 customers with two numbers 4,878 and 5,044, and all 70 concepts 4,758 and 4,688. Prose costs a
+  token for about four characters and rows of codes and numbers one for 1.15 to 1.6. The largest
+  prompt of the spike's loop had 7,044 tokens. The largest of the sixteen runs above had 2,889.
+
+Ollama:
+
+- Ollama cuts a prompt larger than the window without a word: 8,403 tokens sent with `num_ctx`
+  2048 came back as HTTP 200 with a `prompt_eval_count` of 1,026. With `"truncate": false` the
+  same prompt is HTTP 400. Not kept as a test, because it needs a model and a prompt that large.
+  On 2026-12-18 with Ollama 0.40.24 the error read `the prompt is longer than the context length
+  currently available to the model; ...` for three prompts, and the other wording the spike
+  saw on 0.40.23, `request (8403 tokens) exceeds the available context size`, did not appear.
+  `agent/ollama.py` treats both as a full context, and `tests/agent/test_ollama.py` holds that
+  against a fake server.
+- A reply that would pass the window moves the window along by default: with a prompt of 1,022
+  tokens and `num_ctx` 2048, `qwen2.5-coder:7b` wrote 3,000 tokens. With `"shift": false` the
+  reply stopped at 1,026 tokens with `done_reason` `length`. Not kept.
+- `"think": false` is accepted for both models, and the reply of `gemma4:latest` then has no
+  `thinking` key. The request of `tests/agent/test_ollama_model.py` carries `think`, `truncate` and
+  `shift`, so the model test holds that 0.40.24 accepts all three. Under the strict schema with
+  its thinking off `gemma4:latest` read a call at every step in 8 of 8 runs, 7 answered, 5 right,
+  a median step of 3.6 s and 141 s for the eight runs, against 609 s with thinking on. Those four
+  figures are not kept. Decision 17 of the plan, now in the design, puts the switch in one
+  constant.
+- Under `tools`, `qwen2.5-coder:7b` left `message.tool_calls` empty in all 29 steps and wrote
+  the call into the content, `qwen2.5-coder:3b` wrote JSON nothing reads there, and
+  `gemma4:latest` filled `tool_calls` in 28 of 29 steps. Not kept. The spike's reply-form table
+  (two models and three forms, 8 cases each) is not kept either.

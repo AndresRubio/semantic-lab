@@ -4,9 +4,10 @@ semantic-lab is a learning repository: one invented domain (Cumbre Coffee, an im
 roaster) modelled four ways, as a taxonomy, an ontology, a knowledge graph in Neo4j and a
 semantic layer in Cube Core, with an agent on a local Ollama model that answers questions
 over them. Units 1 (the skeleton), 2 (the domain, the seed and the first questions), 3 (the
-ontology, the SHACL shapes and the mapping), 4 (the knowledge graph in Neo4j) and 5 (the
-semantic layer in Cube Core) are built. The scorer of unit 7 is built ahead of its unit, with a
-tool that uses it to measure what a local model answers in plain SQL before any layer helps it.
+ontology, the SHACL shapes and the mapping), 4 (the knowledge graph in Neo4j), 5 (the semantic
+layer in Cube Core) and 6 (the agent and its `ask` command) are built. The evaluation of unit 7
+is not: its scorer is built ahead of its unit, with a tool that uses it to measure what a local
+model answers in plain SQL before any layer helps it.
 The design is `docs/superpowers/specs/2026-11-16-semantic-lab-design.md` and the facts measured
 against the running services are in `docs/superpowers/specs/measured-facts.md`. Read
 `CODING_STANDARDS.md` before you write code.
@@ -16,7 +17,9 @@ against the running services are in `docs/superpowers/specs/measured-facts.md`. 
 Run from the repository root. `[writes]` means the command creates or changes files, containers
 or volumes. `[read-only]` means it leaves the working tree and the Docker state as they were.
 
-- `cp .env.example .env` [writes]: the owner's first step. `.env` is ignored by git.
+- `cp .env.example .env` [writes]: the owner's first step. `.env` is ignored by git. A `.env`
+  copied before unit 6 lacks the line `SEMANTIC_LAB_POSTGRES_READER_DSN`, and every command that
+  loads the settings stops with `missing setting` until the owner adds it from `.env.example`.
 - `docker compose up -d` [writes]: starts Postgres, Neo4j and Cube on the development ports
   (5440, 7474, 7687, 4000), bound to 127.0.0.1, with the values from `.env`.
 - `uv run --env-file .env python -m semantic_lab.commands.smoke` [read-only]: probes each
@@ -24,7 +27,12 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
 - `uv run --env-file .env python -m semantic_lab.commands.seed` [writes]: loads the four
   taxonomies from `ontology/taxonomy/`, generates the dataset and rebuilds the 17 Postgres
   tables in one transaction, then prints each table's row count. `--seed` changes the
-  generator's seed and `--taxonomy-dir` the folder of `.ttl` files.
+  generator's seed and `--taxonomy-dir` the folder of `.ttl` files. In the same transaction it
+  makes the read-only role that `SEMANTIC_LAB_POSTGRES_READER_DSN` names, when it is missing,
+  sets its password and grants it `select` on the 17 tables: see "The reader role". It exits 1
+  with one `reader:` line, and changes nothing, when that DSN names the user that rebuilds, a
+  superuser, a role that belongs to another role or a reserved name (`public`, `none` or one
+  that starts `pg_`).
 - `uv run --env-file .env python -m semantic_lab.commands.graph` [writes]: rebuilds the graph in
   Neo4j from the Postgres rows and the four taxonomies, so it needs a seeded Postgres and a
   running Neo4j. It runs the three loaders, the reader of the Cube model in `cube/model/` and the
@@ -41,6 +49,31 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   folder of the Cube model. A Cube model the reader refuses prints `cube model: <reason>`. It
   exits 0, 1 when a file or the Cube model is refused, when Postgres or Neo4j fails, or when the
   load's counts are off, and 2 on a missing setting or a bad argument.
+- `uv run --env-file .env python -m semantic_lab.commands.ask --profile PROFILE "QUESTION"`
+  [writes]: puts one question to one Ollama model under one of six profiles of tools and prints
+  each tool call as it happens. It needs Ollama and the stores of the profile: `sql` needs the
+  seeded Postgres and its reader role, `cube` Cube, `graph` the rebuilt graph in Neo4j, and
+  `cube+taxonomy`, `full` and `full+sql` the stores of their parts (`full` is the taxonomy, Cube
+  and the graph, and `full+sql` adds the SQL tools). A profile opens only its own stores, and
+  every setting still has to exist because the settings load as a whole. `--profile` is
+  required. `--model` names the Ollama model and defaults to `SEMANTIC_LAB_MODEL`.
+  `--columns a,b` names the columns of the answer in order, which the model is told and the
+  answer's width is held to. `--max-steps` sets the most tool calls of a run and defaults to 10.
+  `--ontology-dir` changes the folder of the taxonomies, the ontology and the mapping. The
+  question is typed as it is. Each call prints one line, such as `1  cube_meta {}  ok  4584
+  chars  model 1.2s  tool 0.1s`, with a count such as `5 rows` in place of the characters when
+  the result has rows, followed by `, cut` when a tool cut it. A run that ends in an answer prints
+  `answered in 3 steps, 17.2s`, one JSON line for each row, the model's one-sentence
+  explanation and the trace path. Any other outcome (`step_limit`, `no_call`,
+  `repeated_call`, `context_full`, `model_error` or `service_error`) prints
+  `<outcome>: <detail>` on stderr and the trace path on stdout. The trace is one JSON line for
+  each event, `start`, one `call` for each step and `end`, in a new file, `traces/<time>-<profile>.jsonl`
+  unless `--trace` names another. A path that exists is refused, `traces/` is ignored by git, and
+  a trace holds the size of each tool result, never the rows a tool returned, and no credential. The command
+  leaves the model in Ollama's memory until Ollama's own keep-alive ends. It exits 0 for an
+  answer and 1 for every other outcome, for a store, a file or Ollama that fails before the run
+  with one line on stderr, for an exception no tool or model expected and for an interrupt, and
+  2 for a bad argument, a missing setting or a trace path that exists.
 - `uv run --env-file .env python -m semantic_lab.commands.questions` [read-only]: runs the
   reference SQL of each question in `questions/` in a read-only transaction and prints `ok`,
   `DRIFT`, `MISSING` or `ERROR` for each. A question with a `cypher` field, the nine path
@@ -101,10 +134,13 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   [writes]: asks each Ollama model named for one SQL query for each development question, once
   for each of the seeds 7, 8 and 9, runs the query in a read-only transaction and scores its
   rows against the stored answer. The model answers once and sees no error, so this is no agent.
-  It needs Ollama and a seeded Postgres. The query runs with the role of the settings, a
-  superuser on the test stack, and the read-only transaction keeps it from writing but not from
-  reading whatever the server can, so run it against a throwaway stack only and read a file
-  of runs before committing it. It writes one line for each run to the `--out` file,
+  It needs Ollama and a seeded Postgres with its reader role. The request goes through
+  `agent.ollama.chat` and the query through the `sql_query` code of the agent, as the reader
+  role of `SEMANTIC_LAB_POSTGRES_READER_DSN` in a read-only transaction. That role is refused
+  the password hashes and the server's files and writes nothing, and it reads the 17 tables
+  whole, so a file of runs holds rows of the data: run it against a throwaway stack only and
+  read a file of runs before committing it. A result of more than 200 rows or 6,000 characters
+  is a `wrong_rows` run with no rows. It writes one line for each run to the `--out` file,
   which must not exist, and prints one line for each model at the end. `--reply json` takes the
   query through Ollama's structured output where `fenced` takes it from a ```` ```sql ```` block.
   It never asks the held-out questions, and `--questions-dir` changes the folder of the
@@ -118,25 +154,45 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   The runs behind the figures in `measured-facts.md` are in `questions/baseline/`. They were
   made on 2026-12-09 over the 8 development questions of that day, and the three models took
   about 40 minutes for both reply forms. The tool now asks the 18 development questions, so a
-  new run is no like-for-like repeat of those.
+  new run is no like-for-like repeat of those. The text of `metric-organic-lots-2025` was also
+  reworded on 2026-12-17, so a new run's prompt for that question differs from the record's.
+  The files there are dated records, and nothing rewrites them.
 - `uv run pytest -m db` [writes]: starts its own stack under the project name
   `semantic-lab-test` on ports 5441, 7475, 7688 and 4001, and removes it with its volumes
   when it ends. It reads `tests/stack.env` and never needs `.env`. Do not add `-n`. Only one `db`
   run can happen on a machine at a time: every checkout uses the project name
   `semantic-lab-test` and the same ports, so a second run's teardown would remove the first
   run's stack.
-- `uv run --env-file .env pytest -m model -q` [read-only]: asks the local model for a tool call.
+- `uv run --env-file .env pytest -m model -q` [read-only]: asks the local model for its first
+  tool call of a question, through the agent's own request, and unloads the model afterwards.
   It needs Ollama running with the model named in `.env`, and no Docker stack.
 - `docker compose down` [writes]: stops the development stack and keeps its data.
 
+## The reader role
+
+`sql_query` and the SQL baseline connect as a Postgres role that can only read. The seed command
+makes it in the transaction that rebuilds the tables, because a rebuild drops the tables and a
+plain grant goes with them. The role's name and password come from
+`SEMANTIC_LAB_POSTGRES_READER_DSN`, the setting that is also the address the tools connect to.
+The rebuild sets the password as a SCRAM verifier, so no statement holds it, and states the
+role without superuser, database creation, role creation, replication and row-security bypass
+on every run, with its own settings reset. It is no member of `pg_read_all_data`, because that
+role reads `pg_authid`. It holds `select` on the 17 tables and nothing else the rebuild gives.
+
+By Postgres defaults the role can still connect to the other databases of the server, execute
+the functions granted to `public` and read the catalogs, where it sees the names of the roles
+and no password hash. A grant someone adds by hand outside the 17 tables stays, because the
+rebuild does not revoke it. Outside a read-only transaction the role can also change its own
+password and settings, create temporary tables and create large objects, so the SQL tool keeps
+every statement in a read-only transaction and refuses a connection that is not read-only.
+
 ## Architecture
 
-Packages that exist today have no mark. Packages marked planned come from the design and a
-later unit adds each one.
+Every package in the tree below exists.
 
 ```
 src/semantic_lab/
-  config.py        the settings and config.load
+  config.py        the settings and config.load, the reader's DSN included
   pg.py            opens every Postgres connection, with a timeout and an error with no credential
   bolt.py          opens every Neo4j driver, with a timeout and an error with no credential
   probes.py        one probe per service
@@ -145,22 +201,32 @@ src/semantic_lab/
                    mapping.py (Mapping and its checks), graph.py (GraphSchema and the check of
                    the Neo4j targets), semantic.py (SemanticModel and the check of the Cube
                    targets), checks.py (mapping_problems, the three mapping checks in their
-                   order), sample.py (first_orders), errors.py: standard library only
+                   order), values.py (the JSON form of a value, shared by the tools and the stored
+                   answers), sample.py (first_orders), errors.py: standard library only
   rdf/             taxonomy.py, ontology.py and mapping.py read the files into the domain's types,
                    shacl.py validates a graph against the shapes, export.py turns the rows into RDF
                    through the mapping, turtle.py reads Turtle files
-  seed/            the seeded generator, schema.sql (17 tables) and load.py (the rebuild)
+  seed/            the seeded generator, schema.sql (17 tables) and load.py (the rebuild, the reader
+                   role it admits and the text of the tables the SQL tool shows)
   evals/           questions.py (the question files), reference.py (runs a reference query and
                    turns the rows of a Cube query into the question's columns) and scorer.py
                    (says whether an answer is the stored one)
   semantic/        client.py (Cube: the one module that speaks to Cube's API), model.py (reads
                    cube/model/ into a SemanticModel) and token.py (the signed token Cube expects)
-  graph/           query.py (read: Cypher in a read transaction with a timeout), statements.py (the
+  graph/           query.py (read: Cypher in a read transaction with a timeout and a row limit,
+                   after the refusal of CALL, LOAD, SHOW, TERMINATE and `\u`), statements.py (the
                    Cypher texts, the ten constraints and the counts a load must hold), source.py
                    (the rows read back from Postgres) and project.py (the rebuild)
-  commands/        smoke.py, seed.py, questions.py, ontology.py, graph.py
-  agent/           planned, unit 6
-tests/             mirrors src/, plus guards/ (repository checks), support/ and stack.env
+  agent/           model.py (the model interface: it is asked for its next tool call), loop.py (the
+                   conversation, the step limit and the events), answer.py (the check of
+                   `final_answer`), prompt.py (the system text), trace.py (the events as strict
+                   JSON lines), ollama.py (the one provider, through Ollama's structured output),
+                   profiles.py (the six sets of tools) and tools/, one module for each store:
+                   taxonomy.py, cube.py, graph.py and sql.py, with base.py (the tool type, its two
+                   failures and the cut of a result)
+  commands/        smoke.py, seed.py, questions.py, ontology.py, graph.py, ask.py
+tests/             mirrors src/, plus guards/ (repository checks), support/ (scripted.py, a model
+                   that replays a script, the baseline and the mutation tools) and stack.env
 cube/model/        cubes/, ten cubes over the tables, and views/, the four views the reference
                    Cube queries ask: sales, order_totals, origin_sales and lot_supply
 compose.yaml       postgres, neo4j, cube
@@ -177,8 +243,9 @@ questions/         dev.toml (18 questions), heldout.toml (9), expected/, one JSO
 `names.py` and `draw.py` for the planted facts, the names and the draws. The generator is pure:
 the same seed gives the same rows.
 
-A test for a planned layer sits in that layer's future directory. `tests/agent/` holds the
-model tool-call check until `src/semantic_lab/agent/` exists.
+A tool receives its connection from the command, cuts its result at 200 rows or 6,000
+characters, whichever comes first, and says so in the result. `agent/` imports `domain/`,
+`graph/` and `semantic/` only, and the command opens every connection and passes it in.
 
 ## When the generator changes
 
@@ -243,6 +310,10 @@ leave them.
 
 - Python 3.13, managed with `uv`. Never `pip`.
 - Every address, port and credential comes from the environment. No default lives in code.
+- A tool sorts each failure into one of two classes: `ToolError` for what the model can act on,
+  which goes back to it as the tool's result, and `ServiceFailure` for a store that does not
+  answer, which ends the run as `service_error`. A tool never lets a credential into either
+  text.
 - Commit on a branch. The message's first line is one plain sentence, and a body may follow
   when the change needs its reasons told. Do not use `--no-verify`.
 - A pull request's description lists, under `Parked`, every review finding left unfixed, with
