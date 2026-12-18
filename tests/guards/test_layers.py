@@ -10,6 +10,7 @@ ALLOWED: dict[str, set[str]] = {
     "evals": {"domain"},
     "graph": {"domain"},
     "semantic": {"domain"},
+    "agent": {"domain", "graph", "semantic"},
 }
 
 
@@ -110,6 +111,35 @@ def test_only_the_loader_of_the_seed_package_imports_a_third_party_module() -> N
             if module == "semantic_lab.domain" or module.startswith("semantic_lab.domain."):
                 continue
             if module == "semantic_lab.seed" or module.startswith("semantic_lab.seed."):
+                continue
+            problems.append(f"{path.name} imports {module}")
+    assert problems == []
+
+
+def test_inside_the_agent_package_only_ollama_imports_httpx() -> None:
+    problems = []
+    for path in sorted((SRC / "agent").rglob("*.py")):
+        if path.name == "ollama.py":
+            continue
+        for module in imported_modules(path):
+            if module.split(".")[0] == "httpx":
+                problems.append(f"{path.name} imports {module}")
+    assert problems == []
+
+
+def test_the_loop_and_its_vocabulary_import_only_the_standard_library_domain_and_agent() -> None:
+    names = {"model.py", "loop.py", "trace.py", "prompt.py", "answer.py"}
+    problems = []
+    for path in sorted((SRC / "agent").glob("*.py")):
+        if path.name not in names:
+            continue
+        for module in imported_modules(path):
+            root = module.split(".")[0]
+            if root in sys.stdlib_module_names:
+                continue
+            if module == "semantic_lab.domain" or module.startswith("semantic_lab.domain."):
+                continue
+            if module == "semantic_lab.agent" or module.startswith("semantic_lab.agent."):
                 continue
             problems.append(f"{path.name} imports {module}")
     assert problems == []
