@@ -1,8 +1,6 @@
 import io
 import json
 from collections.abc import Callable
-from datetime import date
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -134,40 +132,6 @@ def test_a_query_that_is_no_text_postgres_can_be_sent_is_no_query(reply: Reply) 
     content = {"fenced": "```sql\nselect '\ud800'\n```", "json": '{"sql": "select \'\\ud800\'"}'}
 
     assert sql_baseline.extract(content[reply], reply) is None
-
-
-@pytest.mark.parametrize(
-    ("value", "text"),
-    [
-        (Decimal("Infinity"), "Infinity"),
-        (Decimal("-Infinity"), "-Infinity"),
-        (Decimal("NaN"), "NaN"),
-        (Decimal("1E+400"), "1E+400"),
-        (Decimal("-1E+400"), "-1E+400"),
-        (float("inf"), "inf"),
-        (float("nan"), "nan"),
-    ],
-)
-def test_a_number_no_float_can_hold_becomes_its_text(value: object, text: str) -> None:
-    assert sql_baseline.json_safe(value) == text
-
-
-def test_a_number_a_float_can_hold_and_a_date_stay_for_the_rows_to_be_made_of() -> None:
-    kept = [Decimal("12.50"), Decimal("1E+300"), 1.5e300, date(2025, 3, 1)]
-
-    assert [sql_baseline.json_safe(value) for value in kept] == kept
-
-
-def test_a_value_json_cannot_hold_becomes_its_text() -> None:
-    assert [sql_baseline.json_safe(value) for value in (None, True, 3, 2.5, "a")] == [
-        None,
-        True,
-        3,
-        2.5,
-        "a",
-    ]
-    assert sql_baseline.json_safe([1, 2]) == "[1, 2]"
-    assert sql_baseline.json_safe(b"ab") == "b'ab'"
 
 
 class Runner:

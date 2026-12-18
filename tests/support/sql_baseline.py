@@ -24,7 +24,6 @@ the run with the runs written so far and the lines of the models asked.
 
 import argparse
 import json
-import math
 import os
 import re
 import statistics
@@ -34,8 +33,6 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
-from datetime import date
-from decimal import Decimal
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal, TextIO
@@ -44,6 +41,7 @@ import httpx
 import psycopg
 
 from semantic_lab import config, pg, redaction
+from semantic_lab.domain.values import json_safe, to_json_rows
 from semantic_lab.evals import questions, scorer
 from semantic_lab.evals.questions import Question, QuestionError
 
@@ -159,24 +157,6 @@ def _query(content: str, reply: Reply) -> str | None:
     return bare if bare.lower().startswith(("select", "with")) else None
 
 
-def json_safe(value: object) -> object:
-    """A value `questions.to_json_rows` can turn into one `json.dumps` can write.
-
-    A number, a text, a date and a null stay as they are. A number no float can hold becomes
-    its text: an infinity, a NaN and a numeric beyond the largest float, which as a whole
-    number may have more digits than Python agrees to print. So does a type the stored answers
-    never hold, an interval or an array. No stored value equals such a text, so the answer is
-    scored wrong and the run goes on.
-    """
-    if isinstance(value, Decimal):
-        return value if value.is_finite() and abs(value) <= sys.float_info.max else str(value)
-    if isinstance(value, float):
-        return value if math.isfinite(value) else str(value)
-    if value is None or isinstance(value, bool | int | str | date):
-        return value
-    return str(value)
-
-
 def size(row: Sequence[object]) -> int:
     """How many characters the values of a row have as text."""
     return sum(len(str(value)) for value in row)
@@ -215,7 +195,7 @@ def run(
                 fetched = cursor.fetchmany(1)
                 if not fetched:
                     break
-                rows += questions.to_json_rows([[json_safe(value) for value in fetched[0]]])
+                rows += to_json_rows([[json_safe(value) for value in fetched[0]]])
                 chars += size(rows[-1])
         return rows, ""
     except psycopg.Error as error:
