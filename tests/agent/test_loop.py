@@ -59,7 +59,7 @@ def ticking() -> Callable[[], float]:
 
 
 def go(
-    replies: list[Reply | Exception],
+    replies: list[Reply | BaseException],
     *tools: Fake,
     **options: object,
 ) -> tuple[Run, list[dict[str, object]], ScriptedModel]:

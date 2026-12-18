@@ -48,7 +48,8 @@ class ContextFull(ModelFailure):
 
 
 class Model(Protocol):
-    name: str
+    @property
+    def name(self) -> str: ...  # read-only, so a frozen dataclass such as Ollama is a Model
 
     def next_call(
         self, system: str, question: str, turns: Sequence[Turn], tools: Sequence[ToolSpec]

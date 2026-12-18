@@ -9,13 +9,14 @@ from semantic_lab.agent.tools.base import dumps
 
 @dataclass
 class ScriptedModel:
-    """Each request takes the next reply of the script, or raises it when it is an exception.
+    """Each request takes the next reply of the script, or raises it when it is an exception,
+    a KeyboardInterrupt among them.
 
     `seen` holds every request as the loop made it. The turns are copied, because the loop
     goes on adding to its own list.
     """
 
-    replies: list[Reply | Exception]
+    replies: list[Reply | BaseException]
     name: str = "scripted"
     seen: list[tuple[str, str, tuple[Turn, ...], tuple[ToolSpec, ...]]] = field(
         default_factory=list
@@ -28,7 +29,7 @@ class ScriptedModel:
         if not self.replies:
             raise AssertionError("the script has no reply left; the loop asked once too often")
         reply = self.replies.pop(0)
-        if isinstance(reply, Exception):
+        if isinstance(reply, BaseException):
             raise reply
         return reply
 
