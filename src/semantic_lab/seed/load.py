@@ -80,6 +80,16 @@ def _schema() -> str:
     return files("semantic_lab.seed").joinpath("schema.sql").read_text(encoding="utf-8")
 
 
+def tables_sql() -> str:
+    """schema.sql from its first `create table` on: what a reader of the tables needs.
+
+    The drop statement before it, and the comment above that, tell the rebuild how to start and
+    say nothing a reader of the tables can use.
+    """
+    text = _schema()
+    return text[text.index("create table") :]
+
+
 def _copy(
     cursor: psycopg.Cursor[Any],
     table: str,

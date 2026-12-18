@@ -105,3 +105,17 @@ def test_a_reader_that_cannot_be_encoded_is_refused(name: str, password: str) ->
     with pytest.raises(load.ReaderError, match="cannot be encoded") as caught:
         load.Reader(name, password)
     assert caught.value.__cause__ is None
+
+
+def test_tables_sql_starts_at_the_first_table_and_holds_no_drop() -> None:
+    text = load.tables_sql()
+
+    assert text.startswith("create table concept")
+    assert "drop" not in text.lower()
+    assert text == _schema()[_schema().index("create table") :]
+
+
+def test_tables_sql_creates_each_of_the_17_tables() -> None:
+    created = re.findall(r"^create table (\w+) \(", load.tables_sql(), flags=re.MULTILINE)
+
+    assert tuple(created) == load.TABLES
