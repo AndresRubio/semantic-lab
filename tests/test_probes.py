@@ -252,6 +252,7 @@ def test_ollama_unreachable():
 def _closed_settings() -> Settings:
     return Settings(
         postgres_dsn="postgresql://lab:secret@127.0.0.1:1/lab",
+        postgres_reader_dsn="postgresql://lab_reader:reader-secret@127.0.0.1:1/lab",
         neo4j_uri="bolt://127.0.0.1:1",
         neo4j_user="neo4j",
         neo4j_password="secret",

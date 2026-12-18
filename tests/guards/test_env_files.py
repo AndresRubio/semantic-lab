@@ -1,5 +1,6 @@
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from tests.support import envfile
 
@@ -33,6 +34,24 @@ def test_each_dsn_and_address_matches_its_parts() -> None:
         assert env["SEMANTIC_LAB_CUBE_URL"] == (
             f"http://127.0.0.1:{env['SEMANTIC_LAB_CUBE_PORT']}"
         ), path.name
+
+
+def test_the_reader_dsn_names_the_same_database_as_another_user_with_another_password() -> None:
+    for path in FILES.values():
+        env = envfile.read(path)
+        owner = urlsplit(env["SEMANTIC_LAB_POSTGRES_DSN"])
+        reader = urlsplit(env["SEMANTIC_LAB_POSTGRES_READER_DSN"])
+        assert reader.scheme == owner.scheme, path.name
+        assert (reader.hostname, reader.port, reader.path) == (
+            owner.hostname,
+            owner.port,
+            owner.path,
+        ), path.name
+        assert reader.username
+        assert reader.username != owner.username, path.name
+        assert reader.password
+        assert reader.password != owner.password, path.name
+        assert reader.password != env["SEMANTIC_LAB_POSTGRES_PASSWORD"], path.name
 
 
 def test_no_port_is_shared() -> None:
