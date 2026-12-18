@@ -1,0 +1,25 @@
+views:
+  - name: sales
+    description: The order lines with their order, their customer, their product and its flavour notes.
+    cubes:
+      - join_path: order_lines
+        includes:
+          - revenue
+          - kg
+          - bags
+          - {name: count, alias: lines}
+      - join_path: order_lines.orders
+        includes: [ordered_on, quarter]
+      - join_path: order_lines.orders.customers
+        includes:
+          - {name: code, alias: customer_code}
+          - {name: name, alias: customer}
+          - segment
+          - city
+          - country
+      - join_path: order_lines.products
+        includes:
+          - {name: code, alias: product_code}
+          - {name: name, alias: product}
+      - join_path: order_lines.products.product_flavours
+        includes: [flavour_key, flavour]

@@ -17,21 +17,54 @@ none.
 
 ## Cube's metadata endpoint
 
-The endpoint returns each member's `meta`. `tests/semantic/test_cube_meta_db.py` passes
-against `cubejs/cube:v1.8.26`.
+The endpoint returns each member's `meta`. `tests/semantic/test_cube_meta_db.py` held this
+against `cubejs/cube:v1.8.26` until unit 5 removed it, and
+`test_meta_returns_each_members_meta` in `tests/semantic/test_client_db.py` now holds the same
+fact through the client.
 
 ## Neo4j Community and writes
 
-Neo4j Community refuses a write in a read transaction. `tests/graph/test_read_only_db.py`
-passes against `neo4j:2026.10.2-community`: the driver raises `ClientError` and no node is
-created.
+Neo4j Community refuses a write in a read transaction. On 2026-11-16 a test of the raw driver
+showed it: the driver raised `ClientError` and no node was created. That file was removed when
+`graph/query.read` arrived, and
+`tests/graph/test_query_db.py::test_a_write_in_a_read_transaction_fails` now holds the same fact
+against `neo4j:2026.10.2-community`: a `CREATE` sent through `read` raises `QueryError` and
+leaves no node.
+
+A read transaction refuses schema and user commands too, on the same image. On 2026-12-16 each of
+these through `read` raised `QueryError`, and the driver's own error had the code
+`Neo.ClientError.Statement.AccessMode`:
+
+| Command | Message after `ClientError: ` |
+|---|---|
+| `CREATE CONSTRAINT probe_x FOR (n:Probe) REQUIRE n.x IS UNIQUE` | `Writing in read access mode not allowed. Attempted write to neo4j` |
+| `CREATE INDEX probe_i FOR (n:Probe) ON (n.y)` | `Writing in read access mode not allowed. Attempted write to neo4j` |
+| `CREATE USER ... SET PASSWORD ...` | `Writing in read access mode not allowed. Attempted write to system` |
+
+- The refusal comes from the access mode. The same three commands ran in a write transaction on
+  the same stack, `CREATE USER` included, which Community let through, and each was dropped
+  afterwards. A throwaway run on 2026-12-16 also saw `CREATE DATABASE`, `ALTER USER` and
+  `DROP USER` refused in a read transaction with the same code and the message ending in
+  `Attempted write to system`. No test holds those three.
+- `DROP CONSTRAINT` on a constraint made for the test was refused in a read transaction with
+  `Writing in read access mode not allowed`, and the constraint was still there afterwards.
+- `SHOW CONSTRAINTS`, `SHOW INDEXES` and `SHOW USERS` ran in a read transaction. `SHOW USERS`
+  listed the user names, `neo4j` alone on a fresh stack. No test holds which names it listed.
+- Tests in `tests/graph/test_query_db.py` hold the first table and the drop:
+  `test_a_schema_or_user_command_in_a_read_transaction_is_refused_for_the_access_mode`,
+  `test_dropping_a_constraint_in_a_read_transaction_is_refused_and_it_stays` and
+  `test_the_refused_commands_are_valid_in_a_write_transaction`. Each drops what it made in a
+  `finally` and compares `SHOW CONSTRAINTS`, `SHOW INDEXES` and `SHOW USERS` with the lists
+  from before it began.
 
 ## Cube Store
 
 The design did not expect this one. With `CUBEJS_DEV_MODE=false`, Cube failed `/readyz` and
 asked for Cube Store. The Cube documentation gives `cubestore` as the production default of
 `CUBEJS_CACHE_AND_QUEUE_DRIVER`. `compose.yaml` sets it to `memory`, so the stack stays at three
-containers. Unit 5 should look at this again when real queries run.
+containers. Unit 5 ran its queries on `memory` and kept it. What that costs is under "The
+semantic layer (unit 5)": Cube keeps results in its own memory and served a cached one for
+about 25 s after the rows changed.
 
 ## Memory
 
@@ -50,7 +83,8 @@ is loaded.
 ## Smoke command
 
 Against that stack the smoke command printed four `ok` lines: postgres, neo4j, cube (with one
-cube) and ollama (with the model present).
+cube) and ollama (with the model present). Unit 5 replaced that one cube with the real model,
+and on 2026-12-17 the cube line read `10 cubes, 4 views` on the test stack.
 
 ## Tool calls from the local model
 
@@ -168,7 +202,8 @@ The command reports 442 triples for the four taxonomies and 360 for `ontology.tt
 holds 14 classes and 50 properties and names 63 distinct Postgres columns. The default seed's
 whole dataset exports to 666,094 triples in 6.2 s, and with the 442 taxonomy triples the data
 graph holds 666,536. The first 200 orders with the rows they name give a data graph of 17,767
-triples.
+triples. Unit 5 added `sl:margin`, and on 2026-12-17 the command reported 366 triples for
+`ontology.ttl` and a mapping of 14 classes and 51 properties that still names 63 columns.
 
 `python -m semantic_lab.commands.ontology` took 4.43 s of wall time for all four checks on the
 first 200 orders. With `--full` it took 116.28 s on the 666,536 triples and conformed. The test
@@ -240,6 +275,10 @@ A question counts for a model when its answer was right with every seed:
 | `qwen2.5-coder:3b` | 1 of 8 | 1 of 8 | 3.3 |
 | `qwen2.5-coder:7b` | 1 of 8 | 0 of 8 | 5.1 |
 | `gemma4:latest` | 3 of 8 | 2 of 8 | 42.8 |
+
+The tool now asks the 18 development questions of `questions/dev.toml`, the eight of that day,
+six path questions and the four development questions of unit 5, so a new run is no
+like-for-like repeat of the runs in `questions/baseline/`.
 
 The 72 fenced runs took 21 minutes of model time and the 72 JSON runs 18. The longest prompt
 was 2,160 tokens for the qwen models and 2,434 for `gemma4`, and the longest answer 2,656
@@ -362,3 +401,231 @@ scorer learned to pair rows that a tolerance makes alike. None of the 144 runs w
 the expression. Scoring their rows again on 2026-12-10 gave every one of the 74 runs that have
 rows the outcome it records (a script run by hand, not kept), and the other 70 are errors from
 Postgres.
+
+## The graph (unit 4)
+
+Measured on 2026-12-16 on the same Mac, on the test stack (`semantic-lab-test`), never the
+development stack, with the default seed, `neo4j:2026.10.2-community` and driver 6.4.1. The stack
+was started with `docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env up -d`
+and the seed command ran once against it. The load average read 5.4 to 6.2 during the runs, so
+the times include some waiting for a CPU. Unless an entry names another source, a figure here is
+printed by `python -m semantic_lab.commands.graph` or read with `graph.query.read` in a short script
+that was not kept.
+
+- Rebuild time: `time uv run --env-file tests/stack.env python -m semantic_lab.commands.graph`
+  took 7.09 s of wall time (2.21 s of user time) on the empty graph. Three more runs over the
+  full graph, timed with `/usr/bin/time -p`, took 6.47 s, 4.95 s and 4.54 s. Each time covers
+  reading the files, reading the rows back from Postgres, the constraints and the load.
+- The graph holds 24,239 nodes and 90,879 relationships: `MATCH (n) RETURN count(n)` and
+  `MATCH ()-[r]->() RETURN count(r)` gave those figures after the fourth rebuild. The command
+  prints a node once under each of its labels, so its 13 label counts add up to 24,279, because
+  the 10 blends and the 30 single-lot products are also products. The first run printed `Concept`
+  70, `Cooperative` 15, `Certification` 12, `Farm` 120, `Shipment` 80, `Lot` 600, `Product` 40
+  (`Blend` 10, `SingleLotProduct` 30), `RoastBatch` 3,000, `Customer` 300, `Order` 20,000 and
+  `QualityIncident` 2. The relationships by type: `AFFECTS` 2, `BATCH_OF` 3,000, `BROADER` 58,
+  `CATEGORY` 40, `CONTAINS` 60,000, `FLAVOUR_NOTE` 81, `HARVESTED_FROM` 1,194, `HELD_BY` 12,
+  `IN_REGION` 15, `MEMBER_OF` 120, `ORIGIN_REGION` 30, `PLACED_BY` 20,000, `PROCESS` 600,
+  `PRODUCED_BY` 600, `ROASTED_FROM` 4,527 and `SHIPPED_IN` 600. `tests/graph/test_project_db.py`
+  pins every one of them.
+- Memory: `docker stats --no-stream` right after the first load showed Neo4j at 1.507 GiB,
+  Postgres at 37.19 MiB and Cube at 93.97 MiB. After three more rebuilds Neo4j stood at 1.705 GiB
+  and Postgres at 39.58 MiB. Neo4j was at 1.29 GiB with no data in the Memory section above.
+- `SHOW CONSTRAINTS` listed 10 constraints, all `NODE_PROPERTY_UNIQUENESS`.
+- A rebuild over a graph that cannot take a constraint: with `farm_code` dropped by hand and two
+  `Farm` nodes with the code `F-DUP` created, the command exited 1 with
+  `graph: DatabaseError: {neo4j_code: Neo.DatabaseError.Schema.ConstraintCreationFailed} ...`
+  and the next run exited 0 once the two nodes were deleted. The constraints come before the
+  delete, so the failed run stopped before the load began, and the duplicates stay until someone
+  removes them. No test holds this case, and the steps were run by hand.
+- `python -m semantic_lab.commands.questions` printed 21 `ok` lines in 1.98 s of wall time, the
+  nine path questions with their Cypher included. `python -m semantic_lab.commands.ontology`
+  took 4.13 s, and its mapping line read `14 classes, 50 properties, 63 columns, 12 labels, 15
+  relationship types`. Each of the 64 entries of `mapping.yaml` has a `neo4j` target. With
+  `--full` the command took 1 minute 58.19 s of wall time on the branch `unit-4-graph` and its
+  data line read `666536 triples from 20000 orders`.
+- The mutation tool, `python -m tests.support.mutate_mapping`, took 87.03 s of processor time
+  (1 minute 27.83 s of wall time) and printed the same swap counts as on 2026-11-30: 1,191 refused
+  by the mapping check, 5 by the export, 26 by the data shapes and 3 unnoticed (`city` with
+  `country`, `destinationPort` with `originPort`, `pricePerKg` with `weightKg`). The Neo4j lines
+  raised the number of lines of the file to 200, and the tool printed `200 lines deleted: 198 by
+  the reader, 2 by the mapping check` and `200 lines repeated: 200 by the reader`, where the 136
+  lines of 2026-11-30 gave 134 and 2 and 136. No swap of two Neo4j targets was tried: the tool
+  swaps the Postgres targets only.
+
+Facts about the server that the design had left open. They come from a spike on 2026-12-15 and
+2026-12-16 whose scripts were not kept, and each entry says what holds it now:
+
+- A uniqueness constraint, `CREATE CONSTRAINT lot_code IF NOT EXISTS FOR (n:Lot) REQUIRE n.code
+  IS UNIQUE`, works on Community. The test `test_the_constraints_are_exactly_the_ten` holds the
+  ten the rebuild makes. A uniqueness constraint over two properties also worked, and no test
+  holds that.
+- An existence constraint (`IS NOT NULL`) and a type constraint (`IS :: STRING`) are refused on
+  Community with a `DatabaseError`, code `Neo.DatabaseError.Schema.ConstraintCreationFailed`. A
+  node key was not measured cleanly. No test holds these.
+- A constraint and a data write cannot share a transaction: the server answers
+  `Neo.ClientError.Transaction.ForbiddenDueToTransactionType`. No test tries it. The rebuild makes
+  each constraint in a transaction of its own because of it.
+- A unit subquery keeps its outer row when its `MATCH` finds nothing, and a plain `MATCH` after
+  `UNWIND` drops the row. The load writes each reference as `CALL (n, row) { MATCH ... CREATE ... }`,
+  and `test_a_value_that_is_none_leaves_out_its_relationship_or_property` holds that a product
+  with no origin region is still a node. The older `CALL { WITH n, row ... }` works with a
+  deprecation warning.
+- The driver refuses a `Decimal` parameter with `ValueError`, bare or inside a map. No test sends
+  one. `test_no_row_holds_a_decimal_or_a_value_the_driver_cannot_take` holds that no row of the
+  load carries one, and `test_the_amounts_of_2025_sum_to_the_figure_of_postgres` holds the sum of
+  60,000 amounts held as floats against 9,613,814.74 to within half a cent.
+- The driver takes a `datetime.date`, which Neo4j stores as a `DATE`, and returns a
+  `neo4j.time.Date`, whose `to_native()` gives a `datetime.date` back.
+  `test_a_date_becomes_a_native_date` and `test_lot_0417_holds_the_values_and_the_ends_of_its_row`
+  hold both directions.
+- `session.execute_read` with `unit_of_work(timeout=2)` stopped a cartesian product after about 3
+  s with `Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration` and left no query
+  running. `test_a_query_that_never_ends_is_stopped_by_the_timeout` holds that `read` stops a
+  query that never ends. `Session.run(query, parameters, timeout=2)` sets no timeout, because the
+  keyword becomes a query parameter, and no test holds that.
+- Without the constraints the same load took 484 s in the spike, of which `CONTAINS` took 478 s,
+  against 2.8 to 6.9 s over six runs with them. The constraint's index is what makes the `MATCH` on
+  `code` fast. That figure came from a script that is not in the repository, and the rebuild has
+  not been run without the constraints since.
+
+## The semantic layer (unit 5)
+
+Measured on 2026-12-17 on the same Mac, on the test stack (`semantic-lab-test`), never the
+development stack, with the default seed, `cubejs/cube:v1.8.26` and `postgres:17.12`. The stack
+was started with `docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env up -d`,
+the smoke command printed three `ok` lines on its first run, with the cube line
+`10 cubes, 4 views`, and then the seed command and the graph command ran once each. The load
+average read 4.3 to 4.5 before the runs. Unless an entry names another source, a figure here is
+printed by the command the entry names.
+
+- `/usr/bin/time -p uv run --env-file tests/stack.env python -m semantic_lab.commands.questions`
+  printed 27 `ok` lines and exited 0 in 3.18 s of wall time (0.48 s of user time), on a Cube
+  that had answered no query since it started. A second run right after took 1.22 s.
+  The 21 questions of unit 4 took 1.98 s, with no Cube query among them.
+- Memory: `docker stats --no-stream` right after the first `questions` run showed Cube at
+  194.9 MiB, Postgres at 42.73 MiB and Neo4j at 1.543 GiB. After the second run Cube stood at
+  199.1 MiB. The spike before this unit saw Cube at 132.8 MiB with a throwaway model, and the
+  graph's reading of 2026-12-16 had it at 93.97 MiB with the one `healthcheck` cube.
+- `/usr/bin/time -p uv run python -m semantic_lab.commands.ontology` took 4.22 s of wall time
+  while the mutation tool below ran beside it. Its lines read `442 triples`, `366 triples`,
+  `14 classes, 51 properties, 63 columns, 12 labels, 15 relationship types, 41 cube members`
+  and `17767 triples from the first 200 orders`. `mapping.yaml` has 65 entries, and each has a
+  `postgres`, a `neo4j` and a `cube` key. 21 entries list Cube members and 44 say `cube: none`.
+  `sl:sells` and `sl:margin` say `neo4j: none`, and `sl:margin` alone says `postgres: none`.
+- The mutation tool, `/usr/bin/time -p uv run python -m tests.support.mutate_mapping`, took
+  92.57 s of wall time (91.50 s of user time) and printed `1275 swaps of two properties: 1241 by
+  the mapping check, 5 by the export, 26 by the data shapes, 3 unnoticed`, with the same three
+  unnoticed as before (`city` with `country`, `destinationPort` with `originPort`, `pricePerKg`
+  with `weightKg`). The 50 swaps more than on 2026-12-16 are those of `sl:margin` with each other
+  property, and the mapping check refuses 50 more. It printed `268 lines deleted: 266 by the
+  reader, 2 by the mapping check` and `268 lines repeated: 268 by the reader`. The 68 lines more
+  than the 200 of 2026-12-16 are the 65 `cube` lines and the other three lines of the entry of
+  `sl:margin`. The tool still swaps the Postgres targets only, so no swap of two Cube targets
+  was tried.
+
+The SQL Cube compiles for the Cube query of `hierarchy-kg-fruity-2025` came from
+`/cubejs-api/v1/sql`, read by a scratch script that signed its token with
+`semantic_lab.semantic.token` and was not kept. This is its core, with the long aliases and the
+date filter cut:
+
+```sql
+SELECT sum("order_lines_key_order_lines".kg) "order_lines__kg"
+FROM (SELECT DISTINCT "order_lines_key_order_lines".order_code || '/' || "order_lines_key_order_lines".line_no "order_lines__id"
+  FROM order_line AS "order_lines_key_order_lines"
+  LEFT JOIN sales_order AS "order_lines_key_orders" ON ...
+  LEFT JOIN product AS "order_lines_key_products" ON ...
+  LEFT JOIN (select note.product_code, closure.ancestor_key as flavour_key, ...) AS "order_lines_key_product_flavours"
+    ON "order_lines_key_products".code = "order_lines_key_product_flavours".product_code
+  WHERE ... AND ("order_lines_key_product_flavours".flavour_key = $3)) AS "keys"
+LEFT JOIN order_line AS "order_lines_key_order_lines"
+  ON "keys"."order_lines__id" = "order_lines_key_order_lines".order_code || '/' || "order_lines_key_order_lines".line_no
+```
+
+The join to the flavours is one to many, so Cube first collects the distinct primary keys of
+the order lines that pass the filter and then sums the kilograms of those lines, joined back by
+the key. A line whose product has two fruity notes comes out of the inner join twice and stands
+in `keys` once. The count is right because the measures sit on `order_lines`, whose key is
+unique. The parameter `$3` was `flavour.fruity`, and the year's ends went in as
+`2025-01-01T00:00:00.000Z` and `2025-12-31T23:59:59.999Z`. Cube added `LIMIT 10000` to a query
+that named no limit.
+`test_a_flavour_filter_takes_every_note_under_it_and_counts_each_line_once` in
+`tests/semantic/test_model_db.py` holds the result: 168,996 kg over 18,646 lines.
+
+The plan of unit 5 took the facts below from a spike on 2026-12-17. The spike ran under a
+project name of its own (`semantic-lab-spike5`, ports 5442 and 4002) with a throwaway model,
+and its scripts were not kept. Each entry says what holds it now:
+
+- `/cubejs-api/v1/meta` lists cubes and views in one `cubes` array, each with the `type` `cube`
+  or `view`. `test_cube_compiles_the_cubes_and_the_views_the_reader_found` in
+  `tests/semantic/test_model_db.py` holds it.
+- A view member is named `<view>.<name>`, carries the `meta` of the cube member it includes and
+  names that member in `aliasMember`, so `meta.iri` is written once, on the cube.
+  `test_every_view_member_names_the_cube_member_the_reader_says_with_its_iri` holds it.
+- A primary-key dimension is absent from `/meta`.
+  `test_every_cube_member_cube_shows_is_the_readers_and_only_the_primary_keys_are_hidden`
+  holds it. A query that names one is refused with `You requested hidden member`, and no test
+  holds that. On 2026-12-17 a scratch script that was not kept saw Cube refuse
+  `{"dimensions": ["lots.code"]}` with HTTP 500 and that message, where a query that names no
+  cube is HTTP 400. The client turns only HTTP 400 into `QueryError`, so the `questions` command
+  would end its run on such a query where it gives a refused query its own `ERROR` line. A view
+  that includes the key under an alias shows it and can be queried by it: `origin_sales.lot` is
+  `lots.code`, and the Cube query of `mixed-revenue-of-recalled-lots` groups by it in
+  `test_the_stored_answers_match_the_seeded_database_the_graph_and_cube` in
+  `tests/commands/test_questions_db.py`.
+- Cube returns `meta` as written and expands no prefix. The model writes every IRI in full, so
+  no test sends a prefix, and the spike's script was not kept.
+- Every question in the spike's table of answers now has a reference Cube query on the real
+  model, and `test_the_stored_answers_match_the_seeded_database_the_graph_and_cube` holds that
+  each gives its stored answer: the quarter as a string dimension, the orders by segment, the
+  top five customers, the organic lots, the fruity kilograms, the revenue by country and by
+  continent, the margin by process, the honey kilograms and the average order value. Three tests of
+  `tests/semantic/test_model_db.py` also hold the three rules straight through `Cube.load`:
+  96 organic lots of 2025 and 118 that are not, the fruity kilograms over 18,646 lines, and the
+  honey kilograms of 2024.
+- A number arrives as text with every digit Postgres gave, a boolean as a JSON boolean, and a
+  time dimension with a granularity as `'2025-01-01T00:00:00.000'`. The reply's `annotation`
+  gives each member's `type`. With a fake Cube,
+  `test_a_number_member_becomes_a_decimal_with_the_digits_of_its_text` and
+  `test_a_null_a_boolean_a_string_and_a_time_stay_as_they_are` in
+  `tests/semantic/test_client.py` hold how the client reads each form. Against Cube,
+  `test_load_gives_the_count_of_the_orders_as_a_decimal` holds a count read as a `Decimal`
+  through its annotation, and `test_a_lot_is_organic_at_harvest_when_a_certification_covers_the_date`
+  holds a boolean. No test asks the real Cube for a granularity, and no reference query uses one.
+- The stored answer of the honey question is 80,339.583 and Cube's sum is 80,339.5825.
+  `test_a_process_filter_takes_its_grades_and_sales_are_attributed_by_share` rounds Cube's sum
+  half up to three places and compares it with the stored answer, and
+  `test_from_cube_rounds_half_up_to_the_columns_places` in `tests/evals/test_reference.py`
+  holds the rounding of `80339.58250` to `80339.583`. The margin of 5e-12 by which the scorer's
+  float comparison let the sum through came from the spike's script and is not kept.
+- A query Cube refuses is HTTP 400 with `{"error": ...}`:
+  `test_a_query_that_names_no_cube_is_refused` in `tests/semantic/test_client_db.py` holds it.
+  A wrong token is HTTP 403: `test_a_token_signed_with_another_secret_is_refused_with_http_403`
+  holds it. No token is HTTP 403 as well: on 2026-12-17 the scratch script that asked for
+  `lots.code` saw it with `Authorization header isn't set`, and no test holds it. A model that
+  does not compile leaves `/readyz` at 200 and makes `/meta` and `/load` answer HTTP 500 with
+  "Compile errors". The tests of `tests/semantic/test_client.py` hold how the client reads such
+  a 500, and no test breaks the real model.
+- A query that ran 12 s came back as HTTP 200 with `{"error": "Continue wait"}` after 13.8 s,
+  and the same request sent again returned the rows. With a fake Cube,
+  `test_continue_wait_is_asked_again_with_a_fresh_token_and_the_later_rows_come_back` and
+  `test_a_cube_that_never_stops_saying_continue_wait_raises_once_the_timeout_has_passed` hold
+  that `load` asks again. The 13.8 s is not kept, and no test makes the real Cube wait.
+- In production mode Cube does not read a changed model file. A restart of the container does,
+  and `/readyz` answered 200 within 2 s of it. Not kept.
+- Cube caches a result. After a row was added to `sales_order`, the same count query still gave
+  the old number 12 s later and the new one at the next reading, about 25 s after the write. A
+  query that had never run saw the new row at once. `renewQuery` inside the query is refused.
+  Not kept: a test would have to wait out a window that was read once, so `AGENTS.md` tells a
+  person to wait or to restart Cube after a reseed instead.
+- The Cube container stood at 132.8 MiB with the spike's model. The reading above replaces it.
+
+Two things no test and no data hold, as read on 2026-12-17:
+
+- The default seed has no lot harvested on the first or the last day of an organic
+  certification, so the answers stay the same if either end of the rule is read as exclusive.
+  The open end is held: 98 lots of 2024 and 85 of 2025 are organic only through a certification
+  with no end date. A scratch script over `generate` with the default seed gave these figures
+  and was not kept.
+- The Cube check of the mapping judges a member's kind against its term's kind, so a member
+  tagged and listed under a wrong term of a fitting kind passes: `orders.value` tagged and
+  listed under `sl:kg` in place of `sl:amount` would pass.

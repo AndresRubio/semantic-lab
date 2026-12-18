@@ -8,8 +8,10 @@ from typing import Any
 import psycopg
 import pytest
 
+from semantic_lab import bolt
 from semantic_lab.commands import questions
 from semantic_lab.config import Settings
+from semantic_lab.graph import query
 from tests.support import envfile
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -41,12 +43,13 @@ def copy_of_questions(tmp_path: Path) -> Path:
     return target
 
 
-def one_question(question_id: str, sql: str) -> str:
-    return (
+def one_question(question_id: str, sql: str, cypher: str | None = None) -> str:
+    text = (
         "[[question]]\n"
         f'id = "{question_id}"\nkind = "metric"\ntext = "A test question."\n'
         f'columns = ["n"]\nkey = ["n"]\nordered = false\nsql = "{sql}"\n'
     )
+    return text if cypher is None else text + f'cypher = "{cypher}"\n'
 
 
 def questions_dir(tmp_path: Path, dev: str, expected: dict[str, str]) -> Path:
@@ -61,15 +64,60 @@ def questions_dir(tmp_path: Path, dev: str, expected: dict[str, str]) -> Path:
     return directory
 
 
-def test_the_stored_answers_match_the_seeded_database(seeded: Settings) -> None:
+def test_the_stored_answers_match_the_seeded_database_the_graph_and_cube(
+    projected: Settings,
+) -> None:
     code, lines, err = run()
 
     assert code == 0, err
-    assert len(lines) == 12
+    assert len(lines) == 27
     assert all(line.startswith("ok ") for line in lines)
 
 
-def test_drift_is_reported(seeded: Settings, tmp_path: Path) -> None:
+def test_a_cube_query_that_gives_another_answer_is_drift_of_its_cube(
+    projected: Settings, tmp_path: Path
+) -> None:
+    directory = copy_of_questions(tmp_path)
+    path = directory / "dev.toml"
+    text = path.read_text(encoding="utf-8")
+    not_organic = text.replace(
+        'member = "lot_supply.organic_at_harvest", operator = "equals", values = ["true"]',
+        'member = "lot_supply.organic_at_harvest", operator = "equals", values = ["false"]',
+    )
+    assert not_organic != text
+    path.write_text(not_organic, encoding="utf-8")
+
+    code, lines, _ = run("--questions-dir", str(directory))
+
+    assert code == 1
+    assert f"DRIFT {ORGANIC}  cube" in lines
+    assert sum(line.startswith("ok ") for line in lines) == 26
+
+
+def test_a_cube_query_cube_refuses_is_that_questions_error_and_the_next_one_still_runs(
+    projected: Settings, tmp_path: Path
+) -> None:
+    directory = copy_of_questions(tmp_path)
+    path = directory / "dev.toml"
+    text = path.read_text(encoding="utf-8")
+    # The organic question is the one whose member and measure are the count alone.
+    alone = (
+        'members = ["lot_supply.lots"]\n\n[question.cube.query]\nmeasures = ["lot_supply.lots"]'
+    )
+    assert text.count(alone) == 1
+    unknown = text.replace(alone, alone.replace("lot_supply.lots", "lot_supply.no_such"))
+    path.write_text(unknown, encoding="utf-8")
+
+    code, lines, err = run("--questions-dir", str(directory))
+
+    assert code == 1
+    assert err == ""
+    error = next(line for line in lines if line.startswith(f"ERROR {ORGANIC}  cube: "))
+    assert "no_such" in error
+    assert sum(line.startswith("ok ") for line in lines) == 26
+
+
+def test_drift_is_reported(projected: Settings, tmp_path: Path) -> None:
     directory = copy_of_questions(tmp_path)
     path = directory / "expected" / f"{ORGANIC}.json"
     rows = json.loads(path.read_text(encoding="utf-8"))["rows"]
@@ -80,10 +128,10 @@ def test_drift_is_reported(seeded: Settings, tmp_path: Path) -> None:
 
     assert code == 1
     assert f"DRIFT {ORGANIC}" in lines
-    assert sum(line.startswith("ok ") for line in lines) == 11
+    assert sum(line.startswith("ok ") for line in lines) == 26
 
 
-def test_a_missing_expected_file_is_reported(seeded: Settings, tmp_path: Path) -> None:
+def test_a_missing_expected_file_is_reported(projected: Settings, tmp_path: Path) -> None:
     directory = copy_of_questions(tmp_path)
     (directory / "expected" / f"{ORGANIC}.json").unlink()
 
@@ -94,7 +142,7 @@ def test_a_missing_expected_file_is_reported(seeded: Settings, tmp_path: Path) -
 
 
 def test_a_truncated_expected_file_is_an_error_and_not_a_missing_answer(
-    seeded: Settings, tmp_path: Path
+    projected: Settings, tmp_path: Path
 ) -> None:
     directory = copy_of_questions(tmp_path)
     path = directory / "expected" / f"{ORGANIC}.json"
@@ -103,11 +151,11 @@ def test_a_truncated_expected_file_is_an_error_and_not_a_missing_answer(
     code, lines, _ = run("--questions-dir", str(directory))
 
     assert code == 1
-    assert len(lines) == 12
+    assert len(lines) == 27
     assert not any(line.startswith("MISSING ") for line in lines)
     error = next(line for line in lines if line.startswith(f"ERROR {ORGANIC}  "))
     assert "not valid JSON" in error
-    assert sum(line.startswith("ok ") for line in lines) == 11
+    assert sum(line.startswith("ok ") for line in lines) == 26
 
 
 def test_wrong_columns_are_reported(seeded: Settings, tmp_path: Path) -> None:
@@ -176,7 +224,7 @@ def test_a_reference_query_cannot_write(seeded: Settings, tmp_path: Path) -> Non
 
 
 def test_write_expected_rewrites_the_stored_answers_byte_for_byte(
-    seeded: Settings, tmp_path: Path
+    projected: Settings, tmp_path: Path
 ) -> None:
     directory = copy_of_questions(tmp_path)
     for stale in (directory / "expected").glob("*.json"):
@@ -186,9 +234,103 @@ def test_write_expected_rewrites_the_stored_answers_byte_for_byte(
 
     assert code == 0, err
     stored = sorted((QUESTIONS / "expected").glob("*.json"))
-    assert len(stored) == 12
+    assert len(stored) == 27
     for path in stored:
         assert (directory / "expected" / path.name).read_text() == path.read_text()
+
+
+SHIPPED = "path-lots-shipped-with-lot-0417"
+
+
+def test_a_cypher_that_gives_another_answer_is_drift_of_its_cypher(
+    projected: Settings, tmp_path: Path
+) -> None:
+    directory = copy_of_questions(tmp_path)
+    path = directory / "dev.toml"
+    text = path.read_text(encoding="utf-8")
+    one_row_fewer = text.replace(
+        "WHERE other.code <> 'L-0417'\n", "WHERE other.code <> 'L-0417' AND other.code <> 'L-0067'\n"
+    )
+    assert one_row_fewer != text
+    path.write_text(one_row_fewer, encoding="utf-8")
+
+    code, lines, _ = run("--questions-dir", str(directory))
+
+    assert code == 1
+    assert f"DRIFT {SHIPPED}  cypher" in lines
+    assert sum(line.startswith("ok ") for line in lines) == 26
+
+
+def test_a_cypher_with_other_columns_is_that_questions_error_and_the_next_one_still_runs(
+    projected: Settings, tmp_path: Path
+) -> None:
+    directory = questions_dir(
+        tmp_path,
+        one_question("renamed", "select 1 as n", "RETURN 1 AS other")
+        + "\n"
+        + one_question("fine", "select 2 as n", "RETURN 2 AS n"),
+        {"renamed": '{"rows": [[1]]}', "fine": '{"rows": [[2]]}'},
+    )
+
+    code, lines, _ = run_dev(directory)
+
+    assert code == 1
+    assert len(lines) == 2
+    assert lines[0].startswith("ERROR renamed  cypher: ")
+    assert "['other']" in lines[0]
+    assert "['n']" in lines[0]
+    assert lines[1] == "ok fine"
+
+
+def test_a_cypher_cannot_write(projected: Settings, tmp_path: Path) -> None:
+    directory = questions_dir(
+        tmp_path,
+        one_question("writer", "select 1 as n", "CREATE (:Probe) RETURN 1 AS n"),
+        {"writer": '{"rows": [[1]]}'},
+    )
+
+    code, lines, _ = run_dev(directory)
+
+    assert code == 1
+    assert lines[0].startswith("ERROR writer  cypher: ")
+    driver = bolt.connect(projected.neo4j_uri, projected.neo4j_user, projected.neo4j_password)
+    try:
+        assert query.read(driver, "MATCH (n:Probe) RETURN count(n) AS n").rows == [[0]]
+    finally:
+        driver.close()
+
+
+def test_a_question_whose_sql_drifts_never_runs_its_cypher(
+    projected: Settings, tmp_path: Path
+) -> None:
+    directory = questions_dir(
+        tmp_path,
+        one_question("drifted", "select 1 as n", "RETURN 2 AS n"),
+        {"drifted": '{"rows": [[2]]}'},
+    )
+
+    code, lines, _ = run_dev(directory)
+
+    assert code == 1
+    assert lines == ["DRIFT drifted"]
+
+
+def test_write_expected_needs_no_neo4j_and_no_cube(projected: Settings, tmp_path: Path) -> None:
+    directory = copy_of_questions(tmp_path)
+    for stale in (directory / "expected").glob("*.json"):
+        stale.unlink()
+    env = envfile.read(STACK_ENV)
+    env["SEMANTIC_LAB_NEO4J_URI"] = "bolt://127.0.0.1:1"
+    env["SEMANTIC_LAB_CUBE_URL"] = "http://127.0.0.1:1"
+    out, err = io.StringIO(), io.StringIO()
+
+    code = questions.main(["--questions-dir", str(directory), "--write-expected"], env, out, err)
+
+    assert code == 0, err.getvalue()
+    assert err.getvalue() == ""
+    written = sorted(path.name for path in (directory / "expected").glob("*.json"))
+    assert written == sorted(path.name for path in (QUESTIONS / "expected").glob("*.json"))
+    assert len(written) == 27
 
 
 def scalar(connection: psycopg.Connection[Any], sql: str) -> Decimal:

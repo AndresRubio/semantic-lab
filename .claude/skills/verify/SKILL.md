@@ -16,9 +16,11 @@ uv run --env-file tests/stack.env python -m tests.support.sql_baseline --reply f
 docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env down -v
 ```
 
-The real run takes about 80 seconds. At temperature 0 `qwen2.5-coder:3b` writes the same 24
-queries as `questions/baseline/2026-12-09-fenced.jsonl`, so compare the new file with that one
-line by line: `sql`, `outcome`, `rows` and `detail` should all be equal.
+On 2026-12-15 the real run took about 80 seconds, and at temperature 0 `qwen2.5-coder:3b`
+wrote the same 24 queries as `questions/baseline/2026-12-09-fenced.jsonl`: `sql`, `outcome`,
+`rows` and `detail` were all equal, line by line. The tool now asks the 18 development
+questions, so a new file holds 54 lines and takes longer. That baseline file holds only the 8
+questions of its day, so match each line to the baseline's by question id and seed.
 
 ## A scripted model
 
@@ -37,7 +39,10 @@ server in front of the tool:
 
 ## Flows worth driving
 
-- The reference SQL of `questions/dev.toml` as the reply, in both reply forms: 8 of 8.
+- The reference SQL of `questions/dev.toml` as the reply, in both reply forms. Each of the 18
+  questions should come out right. It was last run by hand on 2026-12-15, when the file held 8
+  questions and the result was 8 of 8. `tests/support/test_sql_baseline_db.py` holds the judging
+  of every development question's reference SQL.
 - `select 1; commit; create table mine (n integer)`, `select lo_create(0)`, an infinite
   numeric, `10::numeric ^ 5000`, 300 rows of 400,000 characters, a cross join of `order_line`
   with itself, a reply with half a surrogate pair, `select pg_terminate_backend(pg_backend_pid())`.

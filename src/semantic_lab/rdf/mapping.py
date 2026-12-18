@@ -1,4 +1,5 @@
-from collections.abc import Collection
+import re
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -8,14 +9,20 @@ from semantic_lab.domain.errors import MappingError
 from semantic_lab.domain.mapping import (
     ClassEntry,
     Condition,
+    EndpointTarget,
     Link,
     Mapping,
+    NodeTarget,
     PropertyEntry,
+    PropertyTarget,
+    RelationshipTarget,
     build_mapping,
 )
 from semantic_lab.domain.ontology import NAMESPACE
 
 PREFIX = "sl:"
+NO_TARGET = "none"
+_MEMBER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*")
 
 
 class _UniqueKeys(yaml.SafeLoader):
@@ -104,9 +111,64 @@ def _name(value: Any, where: str) -> str:
     return value
 
 
+def _endpoint(value: Any, where: str) -> EndpointTarget:
+    if value == "start":
+        return EndpointTarget("start")
+    if value == "end":
+        return EndpointTarget("end")
+    raise MappingError(f"{where} must be start or end")
+
+
+def _target[T](value: Any, where: str, kinds: dict[str, Callable[[Any, str], T]]) -> T | None:
+    """A neo4j value: `none`, or a mapping of one key from `kinds` to the value it reads."""
+    if value == NO_TARGET:
+        return None
+    if not isinstance(value, dict):
+        raise MappingError(f"{where} must be {NO_TARGET} or a mapping with one of {sorted(kinds)}")
+    if len(value) != 1:
+        raise MappingError(f"{where} must have exactly one of {sorted(kinds)}")
+    ((kind, content),) = value.items()
+    if kind not in kinds:
+        raise MappingError(f"{where} has the unknown key {kind!r}")
+    return kinds[kind](content, f"{where}.{kind}")
+
+
+def _cube(value: Any, where: str) -> tuple[str, ...]:
+    """A cube value: `none`, or a list of `cube.member` names with each name once."""
+    if value == NO_TARGET:
+        return ()
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(item, str) for item in value)
+    ):
+        raise MappingError(f"{where} must be {NO_TARGET} or a non-empty list of strings")
+    for name in value:
+        if not _MEMBER.fullmatch(name):
+            raise MappingError(f"{where}: {name!r} is not of the form cube.member")
+        if value.count(name) > 1:
+            raise MappingError(f"{where} lists {name!r} twice")
+    return tuple(value)
+
+
+CLASS_TARGETS: dict[str, Callable[[Any, str], NodeTarget | RelationshipTarget]] = {
+    "label": lambda v, w: NodeTarget(_name(v, w)),
+    "relationship": lambda v, w: RelationshipTarget(_name(v, w)),
+}
+PROPERTY_TARGETS: dict[
+    str, Callable[[Any, str], RelationshipTarget | PropertyTarget | EndpointTarget]
+] = {
+    "relationship": lambda v, w: RelationshipTarget(_name(v, w)),
+    "property": lambda v, w: PropertyTarget(_name(v, w)),
+    "endpoint": _endpoint,
+}
+
+
 def _class(term: str, entry: Any) -> ClassEntry:
-    entry = _keys(entry, f"class {term}", ["postgres"])
+    entry = _keys(entry, f"class {term}", ["postgres", "neo4j", "cube"])
     where = f"class {term}: postgres"
+    if entry["postgres"] == NO_TARGET:
+        raise MappingError(f"{where} cannot be {NO_TARGET}, because a class needs a table")
     postgres = _keys(entry["postgres"], where, ["table", "key"], ["when"])
     when = None
     if "when" in postgres:
@@ -120,6 +182,8 @@ def _class(term: str, entry: Any) -> ClassEntry:
         _name(postgres["table"], f"{where}.table"),
         _names(postgres["key"], f"{where}.key"),
         when,
+        _target(entry["neo4j"], f"class {term}: neo4j", CLASS_TARGETS),
+        _cube(entry["cube"], f"class {term}: cube"),
     )
 
 
@@ -132,14 +196,19 @@ def _column(value: str, where: str) -> tuple[str, str]:
 
 def _property(term: str, entry: Any) -> PropertyEntry:
     where = f"property {term}"
-    entry = _keys(entry, where, ["postgres"])
+    entry = _keys(entry, where, ["postgres", "neo4j", "cube"])
+    neo4j = _target(entry["neo4j"], f"{where}: neo4j", PROPERTY_TARGETS)
+    cube = _cube(entry["cube"], f"{where}: cube")
+    if entry["postgres"] == NO_TARGET:
+        return PropertyEntry(_iri(term), (), None, neo4j, cube)
     where = f"{where}: postgres"
     postgres = _keys(entry["postgres"], where, [], ["columns", "link"])
     if ("columns" in postgres) == ("link" in postgres):
         raise MappingError(f"{where} must have exactly one of columns and link")
     if "columns" in postgres:
         names = _names(postgres["columns"], f"{where}.columns")
-        return PropertyEntry(_iri(term), tuple(_column(n, f"{where}.columns") for n in names), None)
+        columns = tuple(_column(n, f"{where}.columns") for n in names)
+        return PropertyEntry(_iri(term), columns, None, neo4j, cube)
     link = _keys(postgres["link"], f"{where}.link", ["table", "from", "to"])
     return PropertyEntry(
         _iri(term),
@@ -149,4 +218,6 @@ def _property(term: str, entry: Any) -> PropertyEntry:
             _name(link["from"], f"{where}.link.from"),
             _name(link["to"], f"{where}.link.to"),
         ),
+        neo4j,
+        cube,
     )

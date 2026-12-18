@@ -1,0 +1,34 @@
+cubes:
+  - name: regions
+    description: The regions of the geography taxonomy, each with its country and its continent.
+    # A cooperative stands in a region, a region's parent is its country and a country's
+    # parent is its continent.
+    sql: >
+      select region.key, region.label_en as region, country.label_en as country,
+             continent.label_en as continent
+      from concept region
+      join concept country on country.key = region.parent_key
+      join concept continent on continent.key = country.parent_key
+      where region.scheme = 'geo'
+    dimensions:
+      - name: key
+        description: The region's key in the geography taxonomy.
+        sql: key
+        type: string
+        primary_key: true
+        meta: {iri: "https://semantic-lab.example/ontology#inRegion"}
+      - name: region
+        description: The English name of the region.
+        sql: region
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#inRegion"}
+      - name: country
+        description: The English name of the country the region is in.
+        sql: country
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#inRegion"}
+      - name: continent
+        description: The English name of the continent the region's country is in.
+        sql: continent
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#inRegion"}

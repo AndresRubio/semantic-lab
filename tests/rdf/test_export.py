@@ -151,3 +151,16 @@ def test_a_link_value_that_is_no_concept_key_is_refused_with_its_column(sample: 
     changed = dataclasses.replace(sample, product_flavours=(bad,))
     with pytest.raises(MappingError, match="column product_flavour.flavour_key holds 'flavour.nope'"):
         export(changed, taxonomy, ontology, mapping)
+
+
+def test_a_property_with_no_postgres_target_gives_no_triple(
+    sample: Dataset, taxonomy: Taxonomy, ontology: Ontology, mapping: Mapping, graph: Graph
+) -> None:
+    assert list(graph.subject_objects(SL.margin)) == []
+    properties = tuple(
+        dataclasses.replace(e, columns=(), link=None) if e.iri == NAMESPACE + "amount" else e
+        for e in mapping.properties
+    )
+    without = export(sample, taxonomy, ontology, dataclasses.replace(mapping, properties=properties))
+    assert list(without.subject_objects(SL.amount)) == []
+    assert set(without) == {triple for triple in graph if triple[1] != SL.amount}

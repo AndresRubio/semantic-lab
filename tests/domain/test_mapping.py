@@ -56,15 +56,16 @@ def data(name: str, domain: str | None, range: str = STRING) -> Property:
 def entry(
     name: str, table: str, key: tuple[str, ...] = ("code",), when: Condition | None = None
 ) -> ClassEntry:
-    return ClassEntry(iri(name), table, key, when)
+    return ClassEntry(iri(name), table, key, when, None, ())
 
 
-def column(name: str, *columns: tuple[str, str]) -> PropertyEntry:
-    return PropertyEntry(iri(name), columns, None)
+def column(name: str, *columns: tuple[str, str], cube: tuple[str, ...] = ()) -> PropertyEntry:
+    """A property entry with columns. With none it is the file's `postgres: none`."""
+    return PropertyEntry(iri(name), columns, None, None, cube)
 
 
 def link(name: str, table: str, source: str, target: str) -> PropertyEntry:
-    return PropertyEntry(iri(name), (), Link(table, source, target))
+    return PropertyEntry(iri(name), (), Link(table, source, target), None, ())
 
 
 class World(NamedTuple):
@@ -111,6 +112,18 @@ class World(NamedTuple):
             for e in self.mapping.classes
         ]
         return World(build_mapping(entries, self.mapping.properties), self.ontology, self.tables)
+
+    def with_cube(self, name: str, *members: str) -> "World":
+        """The world with the Cube members of one entry, a class or a property, replaced."""
+        classes = [
+            dataclasses.replace(e, cube=members) if e.iri == iri(name) else e
+            for e in self.mapping.classes
+        ]
+        properties = [
+            dataclasses.replace(e, cube=members) if e.iri == iri(name) else e
+            for e in self.mapping.properties
+        ]
+        return World(build_mapping(classes, properties), self.ontology, self.tables)
 
 
 def base() -> World:
@@ -183,11 +196,11 @@ CASES: dict[str, tuple[Callable[[World], World], tuple[str, ...]]] = {
         (f"class entry {iri('name')}: the ontology holds it as a property",),
     ),
     "property entry for no term": (
-        lambda w: w.with_terms(property_entries=(column("ghost"),)),
+        lambda w: w.with_terms(property_entries=(column("ghost", cube=("ghosts.id",)),)),
         (f"property entry {iri('ghost')}: the ontology holds it as no term",),
     ),
     "property entry for a class": (
-        lambda w: w.with_terms(property_entries=(column("Farm"),)),
+        lambda w: w.with_terms(property_entries=(column("Farm", cube=("farms.id",)),)),
         (f"property entry {iri('Farm')}: the ontology holds it as a class",),
     ),
     # 2: class entries
@@ -380,6 +393,23 @@ CASES: dict[str, tuple[Callable[[World], World], tuple[str, ...]]] = {
         lambda w: w._replace(tables=(*w.tables, "shipment")),
         ("table shipment is neither a class's table nor a link's",),
     ),
+    # 6: the stores together
+    "property with no target in any store": (
+        lambda w: w.with_terms(
+            properties=(data("margin", "Farm"),), property_entries=(column("margin"),)
+        ),
+        (f"property {iri('margin')} has no target in any store",),
+    ),
+    "cube member listed under two terms": (
+        lambda w: w.with_cube("Farm", "farms.code", "farms.count").with_cube("code", "farms.code"),
+        (f"cube member farms.code is listed under 2 terms: {names('Farm', 'code')}",),
+    ),
+    "cube member listed under three terms": (
+        lambda w: w.with_cube("Farm", "farms.x").with_cube("name", "farms.x").with_cube(
+            "altitudeMetres", "farms.x"
+        ),
+        (f"cube member farms.x is listed under 3 terms: {names('Farm', 'altitudeMetres', 'name')}",),
+    ),
 }
 
 
@@ -423,6 +453,36 @@ def test_by_default_every_data_table_must_be_mapped() -> None:
     assert all("is neither a class's table nor a link's" in line for line in found)
 
 
+def test_a_property_with_no_postgres_target_and_a_cube_member_is_accepted() -> None:
+    world = base().with_terms(
+        properties=(data("margin", "Farm"),),
+        property_entries=(column("margin", cube=("farms.margin",)),),
+    )
+    assert world.problems() == ()
+
+
+def test_a_property_with_no_postgres_target_names_no_column() -> None:
+    world = base()
+    alone = world.with_terms(
+        properties=(data("margin", "Farm"),),
+        property_entries=(column("margin", cube=("farms.margin",)),),
+    )
+    assert alone.mapping.postgres_columns() == world.mapping.postgres_columns()
+
+
+def test_cube_members_maps_each_member_to_the_term_that_lists_it() -> None:
+    world = base().with_cube("Farm", "farms.code", "farms.count").with_cube(
+        "name", "farms.name", "cooperatives.name"
+    )
+    assert world.mapping.cube_members() == {
+        "farms.code": iri("Farm"),
+        "farms.count": iri("Farm"),
+        "farms.name": iri("name"),
+        "cooperatives.name": iri("name"),
+    }
+    assert base().mapping.cube_members() == {}
+
+
 def test_postgres_columns_gathers_keys_conditions_properties_and_links() -> None:
     mapping = build_mapping(
         [entry("A", "farm", ("code", "name"), Condition("cooperative_code", UNDER))],
@@ -451,3 +511,9 @@ def test_build_mapping_sorts_by_iri_and_refuses_a_term_twice() -> None:
         build_mapping([entry("A", "farm"), entry("A", "cooperative")], [])
     with pytest.raises(MappingError, match=iri("z")):
         build_mapping([], [column("z"), column("z", ("farm", "name"))])
+
+
+def test_a_condition_covers_its_concepts_and_everything_below(taxonomy: Taxonomy) -> None:
+    covered = Condition("category_key", ("category.blend",)).covers(taxonomy)
+    assert {"category.blend", "category.espresso-blend", "category.filter-blend"} <= covered
+    assert "category.decaf" not in covered

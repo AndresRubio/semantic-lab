@@ -5,12 +5,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 import httpx
-from neo4j import GraphDatabase
-from neo4j.exceptions import ConfigurationError
 
-from semantic_lab import pg, redaction
+from semantic_lab import bolt, pg, redaction
 from semantic_lab.config import Settings
-from semantic_lab.semantic import token
+from semantic_lab.semantic.client import Cube, ServiceError
 
 
 @dataclass(frozen=True)
@@ -22,10 +20,6 @@ class Check:
 
 def _failure(service: str, error: Exception, secrets: Iterable[str] = ()) -> Check:
     return Check(service, False, redaction.detail(error, secrets))
-
-
-def _unparsable(service: str, error: Exception, what: str) -> Check:
-    return Check(service, False, redaction.unparsable_detail(error, what))
 
 
 def postgres(dsn: str, timeout: float = 5.0) -> Check:
@@ -41,38 +35,32 @@ def postgres(dsn: str, timeout: float = 5.0) -> Check:
 
 def neo4j(uri: str, user: str, password: str, timeout: float = 5.0) -> Check:
     try:
-        with GraphDatabase.driver(
-            uri,
-            auth=(user, password),
-            connection_timeout=timeout,
-            max_transaction_retry_time=0,
-        ) as driver:
+        with bolt.connect(uri, user, password, timeout) as driver:
             driver.execute_query("RETURN 1")
-    except (ConfigurationError, ValueError) as error:
-        return _unparsable("neo4j", error, "URI")
+    except bolt.ConnectError as error:
+        return Check("neo4j", False, str(error))
     except Exception as error:
-        return _failure("neo4j", error, [password])
+        return Check("neo4j", False, bolt.detail(error, password))
     return Check("neo4j", True, "RETURN 1")
 
 
 def cube(url: str, secret: str, client: httpx.Client, now: int) -> Check:
+    service = Cube(client, url, secret, clock=lambda: now)
     try:
-        ready = client.get(f"{url}/readyz")
-        if ready.status_code != 200:
-            return Check("cube", False, f"readyz: HTTP {ready.status_code}")
-        meta = client.get(
-            f"{url}/cubejs-api/v1/meta",
-            headers={"Authorization": token.sign(secret, now)},
-        )
-        if meta.status_code != 200:
-            return Check("cube", False, f"meta: HTTP {meta.status_code}")
-        body = meta.json()
-        cubes = body.get("cubes") if isinstance(body, dict) else None
-        if not isinstance(cubes, list):
-            return Check("cube", False, "meta: no cubes in the response")
+        service.ready()
+        cubes = service.meta()
+    except ServiceError as error:
+        return Check("cube", False, str(error))
     except Exception as error:
         return _failure("cube", error, [secret])
-    return Check("cube", True, f"{len(cubes)} {'cube' if len(cubes) == 1 else 'cubes'}")
+    # /meta lists cubes and views in one array, and names a view by its type.
+    views = sum(1 for entry in cubes if entry.get("type") == "view")
+    detail = _count(len(cubes) - views, "cube")
+    return Check("cube", True, f"{detail}, {_count(views, 'view')}" if views else detail)
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun if number == 1 else noun + 's'}"
 
 
 def ollama(url: str, model: str, client: httpx.Client) -> Check:

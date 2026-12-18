@@ -3,13 +3,13 @@
 semantic-lab is a learning repository: one invented domain (Cumbre Coffee, an importer and
 roaster) modelled four ways, as a taxonomy, an ontology, a knowledge graph in Neo4j and a
 semantic layer in Cube Core, with an agent on a local Ollama model that answers questions
-over them. Units 1 (the skeleton), 2 (the domain, the seed and the first questions) and 3 (the ontology,
-the SHACL shapes and the mapping) are built. The scorer of unit 7 is built ahead of its unit, with
-a tool that uses it to measure what a local model answers in plain SQL before any layer helps it.
-The design is
-`docs/superpowers/specs/2026-11-16-semantic-lab-design.md` and the facts measured against the
-running services are in `docs/superpowers/specs/measured-facts.md`. Read `CODING_STANDARDS.md`
-before you write code.
+over them. Units 1 (the skeleton), 2 (the domain, the seed and the first questions), 3 (the
+ontology, the SHACL shapes and the mapping), 4 (the knowledge graph in Neo4j) and 5 (the
+semantic layer in Cube Core) are built. The scorer of unit 7 is built ahead of its unit, with a
+tool that uses it to measure what a local model answers in plain SQL before any layer helps it.
+The design is `docs/superpowers/specs/2026-11-16-semantic-lab-design.md` and the facts measured
+against the running services are in `docs/superpowers/specs/measured-facts.md`. Read
+`CODING_STANDARDS.md` before you write code.
 
 ## Commands
 
@@ -41,27 +41,36 @@ later unit adds each one.
 src/semantic_lab/
   config.py        the settings and config.load
   pg.py            opens every Postgres connection, with a timeout and an error with no credential
+  bolt.py          opens every Neo4j driver, with a timeout and an error with no credential
   probes.py        one probe per service
   redaction.py     one detail line for an exception, with no credential in it
   domain/          records.py (the row types), taxonomy.py (Taxonomy), ontology.py (Ontology),
-                   mapping.py (Mapping and its checks), sample.py (first_orders), errors.py:
-                   standard library only
+                   mapping.py (Mapping and its checks), graph.py (GraphSchema and the check of
+                   the Neo4j targets), semantic.py (SemanticModel and the check of the Cube
+                   targets), checks.py (mapping_problems, the three mapping checks in their
+                   order), sample.py (first_orders), errors.py: standard library only
   rdf/             taxonomy.py, ontology.py and mapping.py read the files into the domain's types,
                    shacl.py validates a graph against the shapes, export.py turns the rows into RDF
                    through the mapping, turtle.py reads Turtle files
   seed/            the seeded generator, schema.sql (17 tables) and load.py (the rebuild)
-  evals/           questions.py (the question files), reference.py (runs a reference query) and
-                   scorer.py (says whether an answer is the stored one)
-  semantic/        token.py: the signed token Cube expects (the client is planned, unit 5)
-  commands/        smoke.py, seed.py, questions.py, ontology.py
-  graph/           planned, unit 4
+  evals/           questions.py (the question files), reference.py (runs a reference query and
+                   turns the rows of a Cube query into the question's columns) and scorer.py
+                   (says whether an answer is the stored one)
+  semantic/        client.py (Cube: the one module that speaks to Cube's API), model.py (reads
+                   cube/model/ into a SemanticModel) and token.py (the signed token Cube expects)
+  graph/           query.py (read: Cypher in a read transaction with a timeout), statements.py (the
+                   Cypher texts, the ten constraints and the counts a load must hold), source.py
+                   (the rows read back from Postgres) and project.py (the rebuild)
+  commands/        smoke.py, seed.py, questions.py, ontology.py, graph.py
   agent/           planned, unit 6
 tests/             mirrors src/, plus guards/ (repository checks), support/ and stack.env
-cube/model/cubes/  healthcheck.yml, the one cube that lets the smoke probe see Cube answer
+cube/model/        cubes/, ten cubes over the tables, and views/, the four views the reference
+                   Cube queries ask: sales, order_totals, origin_sales and lot_supply
 compose.yaml       postgres, neo4j, cube
 ontology/taxonomy/ the four SKOS files: geo, process, flavour and category (70 concepts)
-ontology/          ontology.ttl (14 classes), shapes.ttl (SHACL) and mapping.yaml (Postgres targets)
-questions/         dev.toml (8 questions), heldout.toml (4), expected/, one JSON answer each, and
+ontology/          ontology.ttl (14 classes), shapes.ttl (SHACL) and mapping.yaml (Postgres, Neo4j
+                   and Cube targets)
+questions/         dev.toml (18 questions), heldout.toml (9), expected/, one JSON answer each, and
                    baseline/, the dated runs of the SQL baseline
 ```
 
@@ -71,15 +80,18 @@ questions/         dev.toml (8 questions), heldout.toml (4), expected/, one JSON
 `names.py` and `draw.py` for the planted facts, the names and the draws. The generator is pure:
 the same seed gives the same rows.
 
-A test for a planned layer sits in that layer's future directory. `tests/graph/` holds the
-Neo4j read-only check, which tests the driver and the container until `src/semantic_lab/graph/`
-exists, and `tests/agent/` holds the model tool-call check until `src/semantic_lab/agent/`
-exists.
+A test for a planned layer sits in that layer's future directory. `tests/agent/` holds the
+model tool-call check until `src/semantic_lab/agent/` exists.
 
 ## When the generator changes
 
 A change to the generator changes the rows, so it changes the pinned digest in
-`tests/seed/test_generate.py` and the stored answers in `questions/expected/`.
+`tests/seed/test_generate.py`, the stored answers in `questions/expected/` and the counts of the
+graph pinned in `tests/graph/test_statements.py` and `tests/graph/test_project_db.py`, and the
+three figures of `tests/commands/test_graph_db.py` (24,239 nodes, `Lot` 600 and `CONTAINS`
+60,000). It also changes three figures the Cube tests pin: 20,000 orders in
+`tests/semantic/test_client_db.py`, and 118 lots of 2025 that were not organic and 18,646 order
+lines of fruity coffees in `tests/semantic/test_model_db.py`.
 `tests/evals/test_reference_answers.py` recomputes every stored answer in plain Python from the
 in-memory dataset, so it fails until the answers are produced again. A change to the concepts of
 a taxonomy (a leaf, a region or a process added, removed or renamed by key) changes the digest and
@@ -93,12 +105,21 @@ docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env u
 uv run --env-file tests/stack.env python -m semantic_lab.commands.smoke --no-model   # repeat until three ok lines
 uv run --env-file tests/stack.env python -m semantic_lab.commands.seed
 uv run --env-file tests/stack.env python -m semantic_lab.commands.questions --write-expected
+uv run --env-file tests/stack.env python -m semantic_lab.commands.graph
+uv run --env-file tests/stack.env python -m semantic_lab.commands.questions
 docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env down -v
 ```
 
-Then read each expected file and check it is plausible, copy the new digest from the failing
-test into `PINNED`, and run the test ladder. The files in `questions/baseline/` are dated
-records of what a model answered against the answers of their day, and nothing rewrites them.
+The `graph` command rebuilds the graph from the new rows, and the last `questions` run checks
+the Cypher of the nine path questions and the Cube queries of the other 18 against the answers
+just written. Cube keeps the result of a query it has answered and served the old result for
+about 25 s after a write (see the measured facts). When the stack had already answered the
+questions before the reseed, wait half a minute before the last `questions` run, or restart
+Cube with `docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env restart cube`
+and repeat the smoke command until three ok lines. Then read each expected file and check it is
+plausible, copy the new digest from the failing test into `PINNED`, and run the test ladder. The
+files in `questions/baseline/` are dated records of what a model answered against the answers of
+their day, and nothing rewrites them.
 
 ## Test ladder
 
@@ -114,8 +135,10 @@ CI runs one check the ladder leaves out: its `full` job runs the ontology comman
 on every pull request, because the suite validates only the first 200 orders.
 
 The test stack and the development stack together need about twice the memory of one
-(about 1.7 GiB for the development stack with no data loaded, see the measured facts), so
-stop the development stack with `docker compose down` first if the machine is tight.
+(about 1.7 GiB for the development stack with no data loaded, and Neo4j alone at 1.507 GiB
+after the first load of the graph and 1.705 GiB after three more rebuilds; see the measured
+facts), so stop the development stack with
+`docker compose down` first if the machine is tight.
 Other containers on this Mac, such as the two Postgres ones on 5433 and 5434, are not ours:
 leave them.
 

@@ -25,11 +25,13 @@ from typing import Literal, get_args
 from rdflib import Graph
 
 from semantic_lab.commands.ontology import DEFAULT_ORDERS
+from semantic_lab.domain.checks import mapping_problems
 from semantic_lab.domain.errors import MappingError
-from semantic_lab.domain.mapping import Mapping, problems
+from semantic_lab.domain.mapping import Mapping
 from semantic_lab.domain.ontology import NAMESPACE, Ontology
 from semantic_lab.domain.records import Dataset
 from semantic_lab.domain.sample import first_orders
+from semantic_lab.domain.semantic import SemanticModel
 from semantic_lab.domain.taxonomy import Taxonomy
 from semantic_lab.rdf import shacl
 from semantic_lab.rdf.export import export
@@ -37,7 +39,14 @@ from semantic_lab.rdf.mapping import load_mapping
 from semantic_lab.rdf.ontology import ontology_graph, ontology_of
 from semantic_lab.rdf.taxonomy import load_taxonomy, taxonomy_graph
 from semantic_lab.seed import generate
-from tests.support.paths import MAPPING_FILE, ONTOLOGY_FILE, SHAPES_FILE, TAXONOMY_DIRECTORY
+from semantic_lab.semantic.model import load_model
+from tests.support.paths import (
+    CUBE_MODEL_DIRECTORY,
+    MAPPING_FILE,
+    ONTOLOGY_FILE,
+    SHAPES_FILE,
+    TAXONOMY_DIRECTORY,
+)
 
 # The checks that can refuse a mapping, in the order the ontology command runs them.
 CheckName = Literal["the reader", "the mapping check", "the export", "the data shapes"]
@@ -54,9 +63,12 @@ class World:
     ontology_rdf: Graph
     shapes: Graph
     sample: Dataset
+    model: SemanticModel
 
 
-def world_of(taxonomy: Taxonomy, ontology: Ontology, shapes: Graph, dataset: Dataset) -> World:
+def world_of(
+    taxonomy: Taxonomy, ontology: Ontology, shapes: Graph, dataset: Dataset, model: SemanticModel
+) -> World:
     return World(
         taxonomy,
         ontology,
@@ -64,6 +76,7 @@ def world_of(taxonomy: Taxonomy, ontology: Ontology, shapes: Graph, dataset: Dat
         ontology_graph(ONTOLOGY_FILE),
         shacl.data_shapes(shapes, NAMESPACE),
         first_orders(dataset, DEFAULT_ORDERS),
+        model,
     )
 
 
@@ -75,12 +88,13 @@ def load() -> World:
         ontology_of(ontology_graph(ONTOLOGY_FILE)),
         shacl.shapes_graph(SHAPES_FILE),
         generate.generate(taxonomy, generate.DEFAULT_SEED),
+        load_model(CUBE_MODEL_DIRECTORY),
     )
 
 
 def refused_by(mapping: Mapping, world: World) -> CheckName | None:
     """The first check that refuses the mapping, in the command's order, or None."""
-    if problems(mapping, world.ontology, world.taxonomy):
+    if mapping_problems(mapping, world.ontology, world.taxonomy, world.model):
         return "the mapping check"
     try:
         data = export(world.sample, world.taxonomy, world.ontology, mapping)
@@ -103,7 +117,12 @@ def pairs(mapping: Mapping) -> list[tuple[str, str]]:
 
 
 def swapped(mapping: Mapping, one: str, other: str) -> Mapping:
-    """The mapping with the Postgres targets of two properties exchanged."""
+    """The mapping with the Postgres targets of two properties exchanged.
+
+    A property with `postgres: none` has no Postgres target to give, so a swap with it moves the
+    other's columns or link to it and leaves the other with none. The Neo4j and Cube targets stay
+    where they were.
+    """
     entries = {entry.iri.removeprefix(NAMESPACE): entry for entry in mapping.properties}
     first, second = entries[one], entries[other]
     entries[one] = replace(first, columns=second.columns, link=second.link)

@@ -215,14 +215,45 @@ Three checks hold the layers together:
    once, and the Postgres targets, which exist as tables and columns of the generator's row
    types and, in the database suite, of the schema. A column also has to fit its property: it
    sits on a table of the property's domain, and its row type holds what the range needs.
-   Units 4 and 5 add the Neo4j and Cube
-   targets with their checks: the Cube members are checked offline against the model's YAML
-   files and the Neo4j targets in the database suite, and every Cube member's `meta.iri` is an
-   ontology term whose entry lists that member.
+   Unit 4 added the Neo4j targets with their checks, and unit 5 added the Cube targets, both
+   described below: the Cube members are checked offline against the model's YAML files, and
+   every Cube member's `meta.iri` is an ontology term whose entry lists that member.
 3. The first 200 orders of the generator's rows, taken in memory with the rows they name and
    exported as RDF through the mapping, pass the SHACL shapes. This runs offline, with no
    Postgres. The offline suite validates the first 200 orders, and `--full` validates every row
    in about two minutes.
+
+Unit 4 gave every entry of `mapping.yaml` a `neo4j` key beside `postgres`. The key takes one of
+four forms or `none`: `{label: Lot}` for a class that becomes a node label, `{relationship:
+ROASTED_FROM}` for a class or an object property that becomes a relationship type, `{property:
+weightKg}` for a datatype property, and `{endpoint: start}` or `{endpoint: end}` for the property
+that names one end of a class projected as a relationship. The offline part of check 2 for these
+targets is in the ontology command's mapping line, which refuses a name that is no plain label,
+type or property name, a form a term cannot take, and a reference or endpoint column that is no
+column of its table. The part that needs a database is in `tests/graph/test_project_db.py`: the
+rebuild counts every label and relationship type against the rows and refuses a graph whose
+counts differ.
+
+Unit 5 gave every entry a `cube` key after `neo4j`: the list of Cube members that carry the
+term, each written `cube.member`, or `none`. A property that no table stores may now say
+`postgres: none`, as `sl:margin` does, since the margin of an order line is worked out from the
+line and its batch and no column holds it. A class always has a table. The `cube` key is where a
+term is marked as measurable: an entry that lists a member no cube has is refused. The offline
+part of check 2 for these targets is the third mapping check, after the Postgres and the Neo4j
+ones. `domain/checks.py` runs the three in that order, and both the ontology command and the
+graph command call it. `semantic/model.py` reads the model's YAML files into a value of the
+domain, and the third check refuses a member with no `meta.iri`, an IRI that is no ontology
+term, a member that the entry of its IRI does not list, and a member of a kind its term cannot
+take. A class takes count measures and primary-key dimensions, an object property takes
+dimensions, a primary key among them, and a datatype property takes the other measures and the
+dimensions that are no primary key. It also refuses a cube with no primary key or with two, a
+join that names no cube, and a view whose join path follows no join or that includes a member
+its cube does not have. The
+first check refuses a member listed under two terms and a property that has no target in any
+store, and the Neo4j check refuses a Neo4j target on a property with `postgres: none`, because
+the graph is a projection of the Postgres rows. The part that needs a running Cube is in
+`tests/semantic/test_model_db.py`: every member Cube compiles carries the IRI the reader found,
+and Cube hides the primary keys and nothing else.
 
 ## The agent
 
@@ -269,11 +300,22 @@ and recreates all 17 tables, and a table's grants go with it, so the role needs
 keep its access afterwards.
 
 Neo4j Community has no roles, so there is no read-only database user. `graph_query` has three
-defences. It runs in a read transaction, which refuses writes, and a test proves that a
-`CREATE` sent through the tool fails. It refuses any query containing `CALL` or `LOAD CSV`
-before sending it, since a read transaction does not stop those. And the Neo4j container
-installs no extra procedures and has file import switched off. The graph is also a projection
-that one command rebuilds.
+defences. It runs in a read transaction, which refuses writes, and a test proves that a `CREATE`
+sent through the tool fails. It refuses any query containing `CALL` or `LOAD CSV` before sending
+it, since a read transaction does not stop those. And the Neo4j container installs no extra
+procedures and has file import switched off. The graph is also a projection that one command
+rebuilds.
+
+Unit 4 built the first defence: `graph/query.read` runs Cypher in a read transaction with a
+timeout, and the tool will call it. The refusal of `CALL` and `LOAD CSV` and the cut at 200 rows
+are still to build in unit 6.
+
+On 2026-12-16 a read transaction also refused `CREATE CONSTRAINT`, `CREATE INDEX` and `CREATE
+USER` with the code `Neo.ClientError.Statement.AccessMode`, and `DROP CONSTRAINT` with the same
+message, so the first defence covers those schema and user commands as well as data writes. Tests
+hold these four, and that the three creates run in a write transaction. A throwaway run saw
+`CREATE DATABASE`, `ALTER USER` and `DROP USER` refused the same way, and `SHOW USERS` run in a
+read transaction, with no test. The measured facts have the details.
 
 ## Evaluation
 
@@ -339,8 +381,34 @@ the findings bear on later units:
    facts.
 3. Most of the wrong answers that ran were wrong about a rule no schema states: a certification
    with no end date still covers a harvest, honey includes its grades, and an order line counts
-   once however many of its flavour notes match. Units 4 and 5 write those rules down once, and
-   the same questions asked again are the comparison.
+   once however many of its flavour notes match. Unit 4 states neither of the first two. The graph
+   leaves `validUntil` off an open-ended certification, as Postgres leaves it NULL, so a query
+   still has to treat a missing end date as open. It stores the hierarchy of the taxonomies as
+   `BROADER`, so honey and its grades are a walk over it, which a query still has to write. The
+   graph stores no derived fact, and whether it should store that a certification covers a lot
+   (`COVERED_BY`) is the owner's decision after unit 5. Unit 5 wrote the three rules into the
+   semantic layer, each once, in the cube that owns it. The dimension `organic_at_harvest` of
+   the cube `lots` holds the certification rule, the open end included. The cube
+   `process_groups` joins a lot's process to every process above it in `concept_closure`, so a
+   filter on `process.honey` takes its grades, and `product_flavours` does the same for the
+   flavour notes. Cube counts an order line once however many of its notes match, because
+   `products` joins `product_flavours` one to many and the measures sit on `order_lines`, whose
+   key is unique. Two more rules live in a cube of their own: `line_lots` splits a line's
+   amount, kilograms and margin over the lots of its batch by their shares, and `regions` holds
+   that a lot's country is the parent of its cooperative's region. The same questions asked
+   again are the comparison.
+
+   Whether the graph stores `COVERED_BY` is still open. Unit 5 learned three things about it.
+   The semantic layer had to write the coverage rule out in SQL, inside one dimension, and it
+   had no ontology term to carry: `organic_at_harvest` points at `sl:standard`, the nearest
+   term, which says less than the rule does. Unit 5's decision 4, under "Left to the builder",
+   gives the mapping a way to hold a term no table stores, so a term `sl:coveredBy` (a lot, a
+   certification) with `postgres: none` would cost one entry, and the Cube dimension and a
+   `COVERED_BY` relationship would then point at the same term. As built, the Neo4j check
+   refuses a Neo4j target on a property with `postgres: none`, so such an entry would also need
+   that check to change or a table that holds the pairs. The rule would still be written twice,
+   once in Cube's SQL and once in the projection, and nothing would hold the two against each
+   other except the questions.
 
 ## Tests
 
@@ -469,3 +537,80 @@ services before anything is built on them:
 The exact Postgres columns, the Cypher constraints, whether order lines are nodes or
 relationships (inside the 100,000-node limit), the prompt text, the trace field names, and how
 the `db` tests start their containers.
+
+Unit 4 settled these as follows:
+
+1. An order line is a relationship, `(:Order)-[:CONTAINS {lineNo, bags, unitPrice, amount, kg}]->(:RoastBatch)`.
+   The ontology keeps `sl:OrderLine` as a class because RDF has no properties on a relation. The
+   line's product is the batch's product, so `sl:sells` has the target `none`.
+2. A batch component is a relationship for the same reason, `(:RoastBatch)-[:ROASTED_FROM {share}]->(:Lot)`.
+3. With 1 and 2 the graph holds 24,239 nodes for the default seed, far under the limit of 100,000.
+4. A subclass is a second label: a blend is `(:Product:Blend)`.
+5. A taxonomy concept is a `(:Concept {key, scheme, iri, labelEn, labelEs})` and reaches its parent
+   by `[:BROADER]`. The graph keeps no closure table, because `[:BROADER*0..]` walks the
+   hierarchy. Concepts are no ontology class, so they have no entry in the mapping, and `Concept`
+   and `BROADER` are reserved names.
+6. A label is the class's local name, a relationship type is the property's local name in upper
+   snake case and a property name is the datatype property's local name. The mapping writes
+   each one out, so this is a habit of the file, and `test_the_neo4j_targets_of_the_file` in
+   `tests/rdf/test_mapping.py` pins the repository's file to it.
+7. A `Decimal` becomes a float, because Neo4j has no decimal type.
+8. Ten uniqueness constraints: on `code` for the nine classes keyed by one code, and on
+   `Concept.key`. `Certification` has none, because its key crosses the `HELD_BY` relationship.
+   Community refuses existence and type constraints.
+9. A rebuild makes the constraints first and then, in one write transaction, deletes the graph,
+   loads it and counts it. A count that differs from the rows raises, and the old graph stays.
+
+Unit 5 settled these as follows:
+
+1. The cubes follow the tables and the views follow the questions. A cube is one table, or one
+   SQL statement where a rule lives: `line_lots`, `process_groups`, `product_flavours` and
+   `regions`. The four views are what a person asks about: `sales` (order lines),
+   `order_totals` (orders), `origin_sales` (sales attributed to lots) and `lot_supply` (lots).
+   Every reference Cube query goes through a view. The cubes stay public, so a test can compare
+   every member Cube compiles with what the offline reader found, and unit 6 decides what
+   `cube_meta()` shows.
+2. A rule no schema states is written once, in the cube that owns it. Finding 3 under "A
+   baseline before the agent" names each rule and its cube.
+3. `meta.iri` holds the full IRI, such as `https://semantic-lab.example/ontology#amount`,
+   because Cube returns `meta` as written and the agent will read it.
+4. The margin has a term of its own, `sl:margin`: a datatype property of `sl:OrderLine` with
+   the range `xsd:decimal`, `postgres: none`, `neo4j: none` and the one Cube member
+   `line_lots.margin`. Pointing that member at `sl:amount` would leave the check unable to tell
+   revenue from margin. `lots.organic_at_harvest` carries the existing term `sl:standard` and
+   gets no term of its own, because a term for a certification that covers a lot is the same
+   decision as `COVERED_BY`.
+5. A class's Cube members are its count measures and its primary-key dimensions. An object
+   property's members are dimensions, a primary key included, so the synthetic keys of
+   `product_flavours`, `process_groups` and `regions` carry the property they stand for. A
+   datatype property's members are measures other than a count and dimensions that are no
+   primary key. So a primary key may sit under a class or an object property and never under a
+   datatype property, and a count measure sits under a class only. The third mapping check
+   enforces this.
+6. A question's reference Cube query is a `[question.cube]` table in its TOML file: the query,
+   sent to Cube as written, the member that fills each column, and the decimals each number
+   column is rounded to. The `questions` command rounds half up in `Decimal`, as Postgres rounds
+   a numeric, and then compares the rows with the stored answer as it compares the SQL's, row
+   for row. A comparison of floats could go either way on Cube's 80,339.5825 against the stored
+   80,339.583.
+7. The `healthcheck` cube is gone. Its `meta.iri` named no ontology term, and the smoke probe
+   now counts the real cubes and views.
+8. The smoke probe goes through the client in `semantic/client.py`. The `questions` command
+   gives one request up to `HTTP_TIMEOUT_SECONDS`, 20 s, which is longer than the 13.8 s Cube
+   held a long query before it answered "Continue wait". `load` then asks again every
+   `PAUSE_SECONDS`, 1 s, for up to `LOAD_TIMEOUT_SECONDS`, 60 s.
+9. The graph command runs all three mapping checks, the Cube one included, because they are one
+   function, and a graph rebuilt from a mapping whose Cube targets are wrong would come from a
+   file the repository calls broken.
+10. Six questions were added, so the set holds 27: 18 for development and 9 held out. Three are
+    mixed questions, which this design gave to unit 5, and three turn on the certification rule
+    or the process hierarchy. A mixed question's Cube query carries the keys in its filter,
+    under a comment that names the path question that gives them. Its reference SQL derives the
+    keys, so a wrong key shows as `DRIFT`.
+
+One known limit was found while building unit 5 and stays as it is. The YAML loader that
+refuses a key written twice exists twice, in `rdf/mapping.py` and in `semantic/model.py`,
+because neither layer may import the other. The views `sales` and `order_totals` show the
+customer's code as `customer_code`, and `sales` shows the product's code as `product_code`, so
+the Cube query of `metric-top-customers-kg-2025` groups by the customer's code and name as its
+SQL does, and the two mixed questions on products filter by the products' codes.

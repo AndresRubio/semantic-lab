@@ -1,0 +1,20 @@
+cubes:
+  - name: cooperatives
+    description: The cooperatives the lots come from, each in one region.
+    sql_table: cooperative
+    joins:
+      - name: regions
+        relationship: many_to_one
+        sql: "{CUBE}.region_key = {regions}.key"
+    dimensions:
+      - name: code
+        description: The cooperative's code.
+        sql: code
+        type: string
+        primary_key: true
+        meta: {iri: "https://semantic-lab.example/ontology#Cooperative"}
+      - name: name
+        description: The cooperative's name.
+        sql: name
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#name"}

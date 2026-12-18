@@ -1,0 +1,48 @@
+cubes:
+  - name: lots
+    description: The lots of green coffee, each from one cooperative, one harvest and one process.
+    sql_table: lot
+    joins:
+      - name: cooperatives
+        relationship: many_to_one
+        sql: "{CUBE}.cooperative_code = {cooperatives}.code"
+      - name: process_groups
+        relationship: one_to_many
+        sql: "{CUBE}.process_key = {process_groups}.process_key"
+    dimensions:
+      - name: code
+        description: The lot's code.
+        sql: code
+        type: string
+        primary_key: true
+        meta: {iri: "https://semantic-lab.example/ontology#Lot"}
+      - name: harvested_on
+        description: The date the lot was harvested.
+        sql: "{CUBE}.harvested_on::timestamp"
+        type: time
+        meta: {iri: "https://semantic-lab.example/ontology#harvestedOn"}
+      - name: organic_at_harvest
+        description: True when the lot's cooperative held an organic certification on the harvest date, both ends of the certification included.
+        # A certification with no end date is still valid.
+        sql: >
+          exists (
+            select 1
+            from cooperative_certification certification
+            where certification.cooperative_code = {CUBE}.cooperative_code
+              and certification.certification = 'organic'
+              and certification.valid_from <= {CUBE}.harvested_on
+              and (certification.valid_until is null
+                   or {CUBE}.harvested_on <= certification.valid_until)
+          )
+        type: boolean
+        meta: {iri: "https://semantic-lab.example/ontology#standard"}
+    measures:
+      - name: count
+        description: The number of lots.
+        type: count
+        meta: {iri: "https://semantic-lab.example/ontology#Lot"}
+      - name: weight_kg
+        description: The kilograms of green coffee in the lots.
+        sql: weight_kg
+        type: sum
+        meta: {iri: "https://semantic-lab.example/ontology#weightKg"}
