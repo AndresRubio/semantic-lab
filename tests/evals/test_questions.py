@@ -37,8 +37,22 @@ def test_load_reads_a_question(tmp_path: Path) -> None:
             key=("lots",),
             ordered=False,
             sql="select 1 as lots",
+            tolerance=(0.0,),
         ),
     )
+
+
+def test_load_reads_a_tolerance_into_the_position_of_its_column(tmp_path: Path) -> None:
+    text = VALID.replace('columns = ["lots"]', 'columns = ["country", "revenue", "lots"]')
+    loaded = questions.load(write(tmp_path, text + "tolerance = { revenue = 0.005 }\n"))
+
+    assert loaded[0].tolerance == (0.0, 0.005, 0.0)
+
+
+def test_a_tolerance_may_be_a_whole_number(tmp_path: Path) -> None:
+    loaded = questions.load(write(tmp_path, VALID + "tolerance = { lots = 1 }\n"))
+
+    assert loaded[0].tolerance == (1.0,)
 
 
 def test_kinds_are_the_four_the_design_names() -> None:
@@ -57,6 +71,14 @@ CASES = {
         'key = ["lots"]', "key = []"
     ),
     "an empty key": VALID.replace('key = ["lots"]', "key = []"),
+    "a tolerance for a column that is not there": VALID + "tolerance = { revenue = 0.005 }\n",
+    "a tolerance that is not a table": VALID + "tolerance = 0.005\n",
+    "a tolerance that is text": VALID + 'tolerance = { lots = "0.005" }\n',
+    "a tolerance that is true": VALID + "tolerance = { lots = true }\n",
+    "a tolerance of zero": VALID + "tolerance = { lots = 0 }\n",
+    "a negative tolerance": VALID + "tolerance = { lots = -0.5 }\n",
+    "an infinite tolerance": VALID + "tolerance = { lots = inf }\n",
+    "a tolerance that is no number": VALID + "tolerance = { lots = nan }\n",
 }
 
 

@@ -52,6 +52,7 @@ def question(key: tuple[str, ...], ordered: bool = False) -> Question:
         key=key,
         ordered=ordered,
         sql="select 1",
+        tolerance=(0.0, 0.0),
     )
 
 

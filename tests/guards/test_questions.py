@@ -42,3 +42,12 @@ def test_there_are_eight_dev_and_four_heldout_questions_or_more() -> None:
 def test_the_expected_files_are_valid_json_with_a_rows_list() -> None:
     for path in (DIRECTORY / "expected").glob("*.json"):
         assert isinstance(json.loads(path.read_text(encoding="utf-8"))["rows"], list), path.name
+
+
+def test_a_column_whose_stored_answer_holds_a_fraction_names_its_tolerance() -> None:
+    # Two floats that print alike need not be equal, so such a column cannot be compared exactly.
+    for question in dev() + heldout():
+        rows = questions.read_expected(DIRECTORY / "expected", question.id)
+        for position, column in enumerate(question.columns):
+            if any(isinstance(row[position], float) for row in rows):
+                assert question.tolerance[position] > 0, f"{question.id}: {column}"

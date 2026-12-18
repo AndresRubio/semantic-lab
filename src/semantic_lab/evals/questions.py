@@ -1,6 +1,7 @@
 """The evaluation questions: their TOML files, their stored answers and the JSON form of a row."""
 
 import json
+import math
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -28,6 +29,9 @@ class Question:
     key: tuple[str, ...]
     ordered: bool
     sql: str
+    # How far a number may be from the stored one and still be right, one value for each of
+    # `columns`. 0.0 is a column the file names no tolerance for: its numbers have to be equal.
+    tolerance: tuple[float, ...]
 
 
 def _strings(raw: dict[str, object], field: str, label: str) -> tuple[str, ...]:
@@ -42,6 +46,23 @@ def _text(raw: dict[str, object], field: str, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise QuestionError(f"question {label}: {field} must be a non-empty string")
     return value
+
+
+def _tolerance(raw: dict[str, object], columns: tuple[str, ...], label: str) -> tuple[float, ...]:
+    """The optional `tolerance` table, as one number for each column in the columns' order."""
+    table = raw.get("tolerance", {})
+    if not isinstance(table, dict):
+        raise QuestionError(f"question {label}: tolerance must be a table of column = number")
+    for name, value in table.items():
+        if name not in columns:
+            raise QuestionError(f"question {label}: tolerance column {name} is not in columns")
+        # A bool is an int in Python, and TOML writes nan and inf as floats.
+        number = isinstance(value, int | float) and not isinstance(value, bool)
+        if not number or not math.isfinite(value) or value <= 0:
+            raise QuestionError(
+                f"question {label}: the tolerance of {name} must be a number above zero"
+            )
+    return tuple(float(table.get(name, 0.0)) for name in columns)
 
 
 def _build(raw: dict[str, object], position: int) -> Question:
@@ -71,6 +92,7 @@ def _build(raw: dict[str, object], position: int) -> Question:
         key=key,
         ordered=ordered,
         sql=_text(raw, "sql", identifier),
+        tolerance=_tolerance(raw, columns, identifier),
     )
 
 
