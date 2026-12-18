@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterator
 import math
 from datetime import date
 from decimal import Decimal
@@ -324,3 +325,121 @@ def test_an_argument_left_out_that_is_not_required_passes() -> None:
 
 def test_a_service_failure_names_the_service() -> None:
     assert str(ServiceFailure("cube", "no answer")) == "cube: no answer"
+
+
+def test_a_name_with_a_line_break_is_shown_on_one_line() -> None:
+    with pytest.raises(ToolError) as caught:
+        base.check_names(cube_query_spec(), {"bad\nname\r\nhere": 1})
+
+    assert str(caught.value) == (
+        "cube_query has no argument bad name here; its arguments are "
+        "measures, dimensions, filters, time, order and limit"
+    )
+
+
+def test_a_name_of_3000_characters_is_cut_in_the_message() -> None:
+    with pytest.raises(ToolError) as caught:
+        base.check_names(cube_query_spec(), {"x" * 3_000: 1})
+
+    assert str(caught.value).startswith(f"cube_query has no argument {'x' * 60}...; its arguments")
+    assert len(str(caught.value)) < 200
+
+
+def test_a_name_with_spaces_at_its_ends_or_none_is_quoted() -> None:
+    with pytest.raises(ToolError) as caught:
+        base.check_names(cube_query_spec(), {" limit": 1})
+    assert "no argument \" limit\";" in str(caught.value)
+
+    with pytest.raises(ToolError) as caught:
+        base.check_names(cube_query_spec(), {"": 1})
+    assert 'no argument "";' in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("sales.revenue", "sales.revenue"),
+        ("a\tb\n c", "a b c"),
+        (" x", '" x"'),
+        ("x ", '"x "'),
+        ("", '""'),
+        ("é" * 61, "é" * 60 + "..."),
+        (None, "null"),
+        (True, "true"),
+        (False, "false"),
+        (5, "5"),
+        (2.5, "2.5"),
+        pytest.param(10**5000, "a number", id="an-integer-of-5000-digits"),
+        (["a"], "a list"),
+        ({"a": 1}, "a map"),
+    ],
+)
+def test_one_line_shows_a_value_in_a_piece_of_one_line(value: object, expected: str) -> None:
+    assert base.one_line(value) == expected
+
+
+@pytest.mark.parametrize(
+    "names, expected",
+    [([], ""), (["a"], "a"), (["a", "b"], "a and b"), (["a", "b", "c"], "a, b and c")],
+)
+def test_joined_lists_names_with_and_before_the_last(names: list[str], expected: str) -> None:
+    assert base.joined(names) == expected
+
+
+def test_cut_pieces_keeps_all_pieces_that_fit_and_says_nothing() -> None:
+    text, count, cut = base.cut_pieces('{"items": [', ['"a"', '"b"'], "items")
+
+    assert (text, count, cut) == ('{"items": ["a", "b"]}', 2, False)
+
+
+def test_cut_pieces_cuts_at_200_pieces_and_says_so() -> None:
+    text, count, cut = base.cut_pieces("[", ["1"] * (MAX_ROWS + 1), "concepts")
+
+    assert (count, cut) == (MAX_ROWS, True)
+    assert text.endswith(', "note": "cut at 200 concepts; the result has more"}')
+    assert len(text) <= MAX_CHARS
+
+
+def test_cut_pieces_cuts_at_200_pieces_when_the_caller_has_more() -> None:
+    text, count, cut = base.cut_pieces("[", ["1"] * MAX_ROWS, "rows", more=True)
+
+    assert (count, cut) == (MAX_ROWS, True)
+    assert text.endswith('"note": "cut at 200 rows; the result has more"}')
+
+
+def test_cut_pieces_does_not_read_more_than_201_pieces() -> None:
+    read = []
+
+    def pieces() -> Iterator[str]:
+        for number in range(10_000):
+            read.append(number)
+            yield "1"
+
+    base.cut_pieces("[", pieces(), "rows")
+
+    assert len(read) == MAX_ROWS + 1
+
+
+def test_cut_pieces_cuts_at_6000_characters_with_the_noun_and_the_count() -> None:
+    text, count, cut = base.cut_pieces('{"concepts": [', ['"' + "x" * 200 + '"'] * 150, "concepts")
+
+    assert cut is True
+    assert 0 < count < 150
+    assert len(text) <= MAX_CHARS
+    assert text.endswith(f', "note": "cut at {count} concepts; the result is larger than 6000 characters"}}')
+
+
+def test_cut_pieces_keeps_the_most_that_fit_when_both_limits_apply() -> None:
+    pieces = ['"' + "x" * 200 + '"'] * (MAX_ROWS + 50)
+
+    text, count, cut = base.cut_pieces("[", pieces, "rows")
+
+    assert cut is True
+    assert count < MAX_ROWS
+    assert f"cut at {count} rows; the result is larger than 6000 characters" in text
+    assert base.cut_pieces("[", pieces[: count + 1], "rows")[0] == text
+
+
+def test_cut_pieces_with_a_head_larger_than_the_limit_says_so() -> None:
+    with pytest.raises(ToolError, match="more than 6000"):
+        base.cut_pieces("[" + "c" * 7_000, ['"a"'], "rows")

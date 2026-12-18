@@ -11,7 +11,6 @@ from semantic_lab.domain.values import json_safe, json_value
 
 MAX_ROWS = 200
 MAX_CHARS = 6_000
-ROWS_NOTE = f"cut at {MAX_ROWS} rows; the result has more"
 # Lists and maps inside lists and maps, so a cell never reaches the recursion limit of json.dumps.
 MAX_DEPTH = 20
 # Python refuses to print an int of more than 4,300 digits, and json.loads to read one.
@@ -19,6 +18,8 @@ MAX_INT_BITS = 14_000
 # The characters json.dumps leaves as they are that break a line or that UTF-8 cannot hold: the
 # line breaks of Unicode and the halves of a surrogate pair. Written as escapes, they keep the
 # text on one line that any encoding writes, and json.loads reads each one back.
+MAX_SHOWN_CHARS = 60
+WHITESPACE = re.compile(r"\s+")
 UNSAFE = re.compile(r"[\ud800-\udfff\x85\u2028\u2029]")
 
 
@@ -86,32 +87,48 @@ def table(
     the text fits.
     """
     head = f'{{"columns": {dumps([str(column) for column in columns])}, "rows": ['
-    taken = list(islice(rows, MAX_ROWS + 1))
-    pieces = [dumps([shown(value) for value in row]) for row in taken[:MAX_ROWS]]
-    cut_by_rows = more or len(taken) > MAX_ROWS
+    pieces = (dumps([shown(value) for value in row]) for row in rows)
+    too_wide = f"the column names take more than {MAX_CHARS} characters; use shorter ones"
+    body, count, cut = cut_pieces(head, pieces, "rows", more, too_wide)
+    return ToolResult(text=body, rows=count, cut=cut)
+
+
+def cut_pieces(
+    head: str,
+    pieces: Iterable[str],
+    noun: str,
+    more: bool = False,
+    too_wide: str = f"the start of the result takes more than {MAX_CHARS} characters",
+) -> tuple[str, int, bool]:
+    """A list of JSON pieces as one line, `<head><piece>, <piece>]}`, cut at `MAX_ROWS` pieces
+    and `MAX_CHARS` characters, whichever comes first, with a `note` key that says so and
+    names the pieces `noun`. Returns the text, the number of pieces kept and whether it was cut.
+
+    `head` opens the object and the list, and holds the text up to the first piece. `more`
+    says the caller had pieces beyond the ones it gives. At most `MAX_ROWS + 1` pieces are read.
+    Pieces leave from the end until the text fits, and `ToolError(too_wide)` is raised when it
+    cannot fit with no piece at all."""
+    taken = list(islice(pieces, MAX_ROWS + 1))
+    kept = taken[:MAX_ROWS]
 
     def size(count: int, note: str | None) -> int:
-        body = sum(len(piece) for piece in pieces[:count]) + 2 * max(count - 1, 0)
+        body = sum(len(piece) for piece in kept[:count]) + 2 * max(count - 1, 0)
         tail = "" if note is None else f', "note": {dumps(note)}'
         return len(head) + body + len(tail) + len("]}")
 
-    count = len(pieces)
-    note = ROWS_NOTE if cut_by_rows else None
+    def chars_note(count: int) -> str:
+        return f"cut at {count} {noun}; the result is larger than {MAX_CHARS} characters"
+
+    count = len(kept)
+    note = f"cut at {MAX_ROWS} {noun}; the result has more" if more or len(taken) > MAX_ROWS else None
     if size(count, note) > MAX_CHARS:
         while count > 0 and size(count, chars_note(count)) > MAX_CHARS:
             count -= 1
         if size(count, chars_note(count)) > MAX_CHARS:
-            raise ToolError(
-                f"the column names take more than {MAX_CHARS} characters; use shorter ones"
-            )
+            raise ToolError(too_wide)
         note = chars_note(count)
     tail = "" if note is None else f', "note": {dumps(note)}'
-    body = f"{head}{', '.join(pieces[:count])}]{tail}}}"
-    return ToolResult(text=body, rows=count, cut=note is not None)
-
-
-def chars_note(count: int) -> str:
-    return f"cut at {count} rows; the result is larger than {MAX_CHARS} characters"
+    return f"{head}{', '.join(kept[:count])}]{tail}}}", count, note is not None
 
 
 def text(body: str) -> ToolResult:
@@ -124,7 +141,9 @@ def check_names(spec: ToolSpec, arguments: Mapping[str, object]) -> None:
     names = [str(name) for name in properties] if isinstance(properties, Mapping) else []
     for given in arguments:
         if given not in names:
-            raise ToolError(f"{spec.name} has no argument {given}; {_arguments_of(names)}")
+            raise ToolError(
+                f"{spec.name} has no argument {one_line(given)}; {_arguments_of(names)}"
+            )
     required = spec.parameters.get("required")
     missing = [
         str(name)
@@ -133,17 +152,39 @@ def check_names(spec: ToolSpec, arguments: Mapping[str, object]) -> None:
     ]
     if missing:
         noun = "argument" if len(missing) == 1 else "arguments"
-        raise ToolError(f"{spec.name} needs the {noun} {_joined(missing)}")
+        raise ToolError(f"{spec.name} needs the {noun} {joined(missing)}")
 
 
 def _arguments_of(names: Sequence[str]) -> str:
     if not names:
         return "it takes no arguments"
     noun = "argument is" if len(names) == 1 else "arguments are"
-    return f"its {noun} {_joined(names)}"
+    return f"its {noun} {joined(names)}"
 
 
-def _joined(names: Sequence[str]) -> str:
+def joined(names: Sequence[str]) -> str:
+    """Names as one phrase: `a`, `a and b`, `a, b and c`."""
     if len(names) < 2:
         return "".join(names)
     return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def one_line(value: object) -> str:
+    """`value` as a short piece of one line for a message, whatever the model sent. Runs of
+    whitespace, line breaks among them, become one space and a text of more than
+    `MAX_SHOWN_CHARS` characters is cut. A text with spaces at its ends, or none, is quoted, so
+    the model sees what it sent."""
+    if isinstance(value, str):
+        flat = WHITESPACE.sub(" ", value)
+        if len(flat) > MAX_SHOWN_CHARS:
+            flat = f"{flat[:MAX_SHOWN_CHARS]}..."
+        return flat if flat and flat == flat.strip() else f'"{flat}"'
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int) and value.bit_length() > MAX_INT_BITS:
+        return "a number"
+    if isinstance(value, int | float):
+        return str(value)
+    return "a map" if isinstance(value, Mapping) else "a list"

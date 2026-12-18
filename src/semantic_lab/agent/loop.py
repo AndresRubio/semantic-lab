@@ -16,6 +16,7 @@ from semantic_lab.agent.tools.base import (
     ToolError,
     check_names,
     dumps,
+    joined,
     shown,
 )
 from semantic_lab.agent.trace import Event, blanked
@@ -206,9 +207,9 @@ class _Session:
         none of the tools or for arguments that are no object."""
         names = [spec.name for spec in self.specs]
         if not call.tool:
-            raise ToolError(f"the call names no tool; the tools are {_joined(names)}")
+            raise ToolError(f"the call names no tool; the tools are {joined(names)}")
         if call.tool not in names:
-            raise ToolError(f"{call.tool} is no tool here; the tools are {_joined(names)}")
+            raise ToolError(f"{call.tool} is no tool here; the tools are {joined(names)}")
         self.arguments_of(call)
         return self.tools.get(call.tool)
 
@@ -296,9 +297,3 @@ def _fingerprint(value: object) -> object:
 
 def _name(item: tuple[str, object]) -> str:
     return item[0]
-
-
-def _joined(names: Sequence[str]) -> str:
-    if len(names) < 2:
-        return "".join(names)
-    return f"{', '.join(names[:-1])} and {names[-1]}"

@@ -19,6 +19,7 @@ from semantic_lab.agent.tools.base import (
     ToolError,
     ToolResult,
     check_names,
+    one_line,
     table,
     text,
 )
@@ -34,6 +35,7 @@ META = ToolSpec(
 )
 
 OPERATORS = ("equals", "notEquals", "contains", "notContains", "gt", "gte", "lt", "lte")
+COMPARISONS = ("gt", "gte", "lt", "lte")
 DIRECTIONS = ("asc", "desc")
 
 QUERY = ToolSpec(
@@ -89,9 +91,9 @@ QUERY = ToolSpec(
 FETCH_LIMIT = MAX_ROWS + 1
 # A refusal of Cube can hold the SQL of the query, so it is cut before the model reads it.
 MAX_REFUSAL_CHARS = 500
-MAX_SHOWN_CHARS = 60
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")  # \d would take the digits of every script
 WHITESPACE = re.compile(r"\s+")
+SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 OPERATOR_LIST = "equals, notEquals, contains, notContains, gt, gte, lt and lte"
 MEMBER_NAME = "a member name, written view.name, as in sales.revenue"
@@ -223,13 +225,13 @@ def _check_member(catalog: Catalog, name: str, expected: str | None) -> None:
     is_measure = name in catalog.measures
     if not is_measure and name not in catalog.dimensions:
         raise ToolError(
-            f"{_shown(name)} is no member cube_meta lists; "
+            f"{one_line(name)} is no member cube_meta lists; "
             "a member is written view.name, as in sales.revenue"
         )
     if expected == "dimension" and is_measure:
-        raise ToolError(f"{_shown(name)} is a measure; put it under measures")
+        raise ToolError(f"{one_line(name)} is a measure; put it under measures")
     if expected == "measure" and not is_measure:
-        raise ToolError(f"{_shown(name)} is a dimension; put it under dimensions")
+        raise ToolError(f"{one_line(name)} is a dimension; put it under dimensions")
 
 
 def _filters(catalog: Catalog, value: object) -> list[dict[str, object]]:
@@ -251,8 +253,12 @@ def _filter(catalog: Catalog, item: Mapping[str, object]) -> dict[str, object]:
     operator = item["operator"]
     if not isinstance(operator, str) or operator not in OPERATORS:
         raise ToolError(
-            f"{_shown(operator)} is no operator here; the operators are {OPERATOR_LIST}"
+            f"{one_line(operator)} is no operator here; the operators are {OPERATOR_LIST}"
         )
+    kind = catalog.dimensions.get(member) or catalog.measures[member]
+    if kind == "boolean" and operator in COMPARISONS:
+        # Cube answers a comparison on a boolean with no rows and no error.
+        raise ToolError(f"{member} is a boolean; filter it with equals or notEquals")
     values = item.get("values")
     if not isinstance(values, list) or not values:
         raise ToolError(f"the filter on {member} needs values")
@@ -264,6 +270,10 @@ def _value(member: str, value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, str):
+        if SURROGATE.search(value):  # no request body in UTF-8 can carry one
+            raise ToolError(
+                f"the filter on {member} has a value with a character no text can hold"
+            )
         return value
     if isinstance(value, int) and value.bit_length() <= MAX_INT_BITS:
         return str(value)
@@ -322,7 +332,7 @@ def _order(value: object, named: set[str]) -> list[list[str]]:
         _check_keys(entry, "an order entry", ORDER_KEYS, require=True)
         member, direction = entry["member"], entry["direction"]
         if not isinstance(member, str) or member not in named:
-            raise ToolError("order by a member the query names")
+            raise ToolError("order by one of the query's measures or dimensions")
         if direction not in DIRECTIONS:
             raise ToolError("order direction must be asc or desc")
         order.append([member, str(direction)])
@@ -342,7 +352,7 @@ def _check_keys(
     names = f"{', '.join(keys[:-1])} and {keys[-1]}"
     for key in given:
         if key not in keys:
-            raise ToolError(f"{what} has no key {_shown(key)}; its keys are {names}")
+            raise ToolError(f"{what} has no key {one_line(key)}; its keys are {names}")
     if require and any(key not in given for key in keys):
         raise ToolError(f"{what} needs both {keys[0]} and {keys[1]}")
 
@@ -351,25 +361,6 @@ def _member_of(value: object, what: str) -> str:
     if not isinstance(value, str):
         raise ToolError(f"{what} must be {MEMBER_NAME}")
     return value
-
-
-def _shown(value: object) -> str:
-    """`value` as a short piece of one line for a message. A text that has spaces at its ends,
-    or none, is quoted, so the model sees what it sent."""
-    if isinstance(value, str):
-        flat = WHITESPACE.sub(" ", value)
-        if len(flat) > MAX_SHOWN_CHARS:
-            flat = f"{flat[:MAX_SHOWN_CHARS]}..."
-        return flat if flat and flat == flat.strip() else f'"{flat}"'
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int) and value.bit_length() > MAX_INT_BITS:
-        return "a number"
-    if isinstance(value, int | float):
-        return str(value)
-    return "a map" if isinstance(value, Mapping) else "a list"
 
 
 def _cut(refusal: str) -> str:

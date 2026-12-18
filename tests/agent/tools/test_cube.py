@@ -230,6 +230,16 @@ def test_a_meta_without_a_view_lists_nothing_and_a_query_names_no_member() -> No
 # 1. the names of the arguments
 
 
+@pytest.mark.parametrize("name", ["line\nbreak", "x" * 3_000, "tab\tand\u2028separator"])
+def test_an_argument_name_with_a_line_break_or_3000_characters_is_refused_on_one_line(
+    name: str,
+) -> None:
+    message = asked({**REVENUE, name: 1})
+
+    assert message.startswith("cube_query has no argument ")
+    assert len(message) < 250
+
+
 def test_an_argument_it_has_not_is_refused() -> None:
     message = asked({"measures": ["sales.revenue"], "granularity": "day"})
 
@@ -416,6 +426,30 @@ def test_a_value_that_is_no_text_number_or_boolean_is_refused(values: list[objec
     )
 
 
+def test_a_value_with_a_lone_surrogate_is_refused_since_no_request_can_carry_it() -> None:
+    assert asked(filtered(values=["a\ud800b"])) == (
+        "the filter on sales.customer has a value with a character no text can hold"
+    )
+
+
+@pytest.mark.parametrize("operator", ["gt", "gte", "lt", "lte"])
+def test_a_comparison_on_a_boolean_is_refused_since_cube_answers_it_with_no_rows(
+    operator: str,
+) -> None:
+    arguments = filtered(member="sales.big", operator=operator, values=["true"])
+
+    assert asked(arguments) == "sales.big is a boolean; filter it with equals or notEquals"
+
+
+@pytest.mark.parametrize("operator", ["equals", "notEquals"])
+def test_equals_and_notequals_on_a_boolean_are_sent(operator: str) -> None:
+    server, (_, query) = build(data=[{"sales.revenue": "5"}])
+
+    query.run(filtered(member="sales.big", operator=operator, values=[False]))
+
+    assert server.queries[0]["filters"][0]["values"] == ["false"]
+
+
 def test_numbers_and_booleans_are_sent_as_texts() -> None:
     server, (_, query) = build(data=[{"sales.revenue": "5"}])
 
@@ -547,11 +581,13 @@ def test_an_order_entry_needs_both_its_keys(entry: dict[str, object]) -> None:
     assert asked({**REVENUE, "order": [entry]}) == "an order entry needs both member and direction"
 
 
-@pytest.mark.parametrize("name", ["sales.kg", "sales.quarter", "nothing", 5, None])
+@pytest.mark.parametrize(
+    "name", ["sales.kg", "sales.quarter", "sales.ordered_on", "nothing", 5, None]
+)
 def test_an_order_by_a_member_the_query_does_not_name_is_refused(name: object) -> None:
-    arguments = {**REVENUE, "order": [{"member": name, "direction": "asc"}]}
+    arguments = {**timed(), "order": [{"member": name, "direction": "asc"}]}
 
-    assert asked(arguments) == "order by a member the query names"
+    assert asked(arguments) == "order by one of the query's measures or dimensions"
 
 
 @pytest.mark.parametrize("direction", ["up", "DESC", "", 1, None, ["asc"]])
@@ -749,6 +785,7 @@ def odd_values(rng: random.Random) -> list[object]:
         ["2025-01-01", "2025-12-31"], ["2025-12-31", "2025-01-01"], [1, 2], {"a": 1},
         [{"member": "sales.quarter"}], rng.choice(["x" * 700, "é" * 70]),
         ("sales.revenue",), {"sales.revenue"}, b"sales.revenue", Decimal("5"), object(),
+        "a\ud800b", "a\x00b",
     ]  # fmt: skip
 
 
@@ -782,7 +819,8 @@ def random_arguments(rng: random.Random) -> dict[str, object]:
     if rng.random() < 0.5:
         arguments["limit"] = rng.choice(pool)
     if rng.random() < 0.05:
-        arguments[rng.choice(["granularity", "offset", ""])] = rng.choice(pool)
+        name = rng.choice(["granularity", "offset", "", "line\nbreak", "x" * 3_000, " limit"])
+        arguments[name] = rng.choice(pool)
     return arguments
 
 
