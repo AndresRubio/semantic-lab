@@ -9,10 +9,11 @@ Nothing is sent back to it: no error and no second try, so this is no agent. Its
 read-only transaction against the seeded Postgres the settings name. The held-out questions are
 never asked.
 
-That transaction keeps the query from writing and is no sandbox: the role of the settings is a
-superuser on the test stack, so the query can read whatever the server can, and its rows go
-into the file of runs. Point the tool at a throwaway stack, and read a file of runs before
-committing it.
+The query runs through the agent's own reader, `agent.tools.sql.read`, as the read-only role
+of `SEMANTIC_LAB_POSTGRES_READER_DSN`. That role holds a grant on the 17 tables and nothing
+else, and the transaction is read-only, so a query can neither write nor read what the server
+keeps from that role. Its rows go into the file of runs all the same: read a file of runs
+before committing it.
 
 Each question is asked once for each seed in SEEDS, and the questions of one seed are asked in
 turn, so the same prompt is never sent twice in a row. `--reply` picks how the model hands its
@@ -33,7 +34,6 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
-from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal, TextIO
 
@@ -41,23 +41,20 @@ import httpx
 import psycopg
 
 from semantic_lab import config, pg, redaction
-from semantic_lab.domain.values import json_safe, to_json_rows
+from semantic_lab.agent.model import ModelFailure
+from semantic_lab.agent.ollama import chat as ollama_chat
+from semantic_lab.agent.ollama import unload
+from semantic_lab.agent.tools import sql as sql_tools
+from semantic_lab.agent.tools.base import MAX_CHARS, MAX_ROWS, ServiceFailure, ToolError
+from semantic_lab.domain.values import to_json_rows
 from semantic_lab.evals import questions, scorer
 from semantic_lab.evals.questions import Question, QuestionError
+from semantic_lab.seed import load
 
 Reply = Literal["fenced", "json"]
 Outcome = Literal["correct", "wrong_rows", "sql_error", "no_query", "model_error"]
 
 SEEDS = (7, 8, 9)
-# No stored answer has more rows than this (tests/guards/test_questions.py), so a longer result
-# is wrong, and reading one row more is enough to know it.
-MAX_ROWS = 200
-# The largest stored answer has under a hundredth of this many characters in its values
-# (tests/support/test_sql_baseline.py), so a larger result is wrong. Rows are read one at a time
-# and the reading stops at the row that takes the result past it. One row can still be as large
-# as Postgres lets a row be.
-MAX_CHARS = 1_000_000
-STATEMENT_TIMEOUT = "30s"
 HTTP_TIMEOUT_SECONDS = 900
 # The longest prompt is about 2,400 tokens, so 5,500 of output still fit the 8,192 of context.
 # With a cap of 2,048, gemma4 was cut off in the middle of its reasoning in 4 of 24 runs.
@@ -96,15 +93,8 @@ class Run:
     done_reason: str | None
     thinking_chars: int
     sql: str | None
-    # None when no query ran to its end, and when the result was larger than MAX_CHARS.
+    # None when no query ran to its end, and when the read stopped at MAX_ROWS or MAX_CHARS.
     rows: list[list[object]] | None
-
-
-def schema_text() -> str:
-    """The schema the seed creates, from its first `create table` on: the drop statement that
-    stands before it is no part of what a model needs."""
-    text = files("semantic_lab.seed").joinpath("schema.sql").read_text(encoding="utf-8")
-    return text[text.index("create table") :]
 
 
 def concept_rows(connection: psycopg.Connection[Any]) -> str:
@@ -157,52 +147,18 @@ def _query(content: str, reply: Reply) -> str | None:
     return bare if bare.lower().startswith(("select", "with")) else None
 
 
-def size(row: Sequence[object]) -> int:
-    """How many characters the values of a row have as text."""
-    return sum(len(str(value)) for value in row)
-
-
-def read_only_connection(dsn: str) -> psycopg.Connection[Any]:
-    """A connection on which every transaction is read-only, so Postgres refuses a write that
-    the grammar of a cursor's DECLARE lets through, such as `select lo_create(0)`."""
-    connection = pg.connect(dsn)
-    connection.read_only = True
-    return connection
-
-
 def run(
-    connection: psycopg.Connection[Any], statement: str, dsn: str
-) -> tuple[list[list[object]] | None, str]:
-    """The rows of the statement, or None and why it failed. The reading stops at the row that
-    takes the result past MAX_ROWS rows or past MAX_CHARS characters.
+    connection: psycopg.Connection[Any], statement: str, budget: float = sql_tools.BUDGET_SECONDS
+) -> tuple[sql_tools.Rows | None, str]:
+    """What the agent's reader makes of the statement, or None and why it failed.
 
-    A server-side cursor reads them, so a result of millions of rows is never copied here, and
-    the cursor's DECLARE takes nothing but a query. psycopg sends that DECLARE as one prepared
-    statement, and Postgres refuses a prepared statement that holds two commands, so the
-    `commit` of `select 1; commit` never runs and nothing leaves the read-only transaction. No
-    code here looks for a second statement: the database tests hold Postgres to that refusal.
-    The connection is rolled back either way, unless the query ended it: then it is left
-    closed, for the caller to see.
+    Its `ToolError` and its `ServiceFailure` are both the failure of the run, with their text.
+    A query that ended the connection leaves it closed, for `ask_models` to see.
     """
-    rows: list[list[object]] = []
-    chars = 0
     try:
-        with connection.cursor() as setting:
-            setting.execute(f"set local statement_timeout = '{STATEMENT_TIMEOUT}'".encode())
-        with connection.cursor(name="answer") as cursor:
-            cursor.execute(statement.encode())
-            while len(rows) <= MAX_ROWS and chars <= MAX_CHARS:
-                fetched = cursor.fetchmany(1)
-                if not fetched:
-                    break
-                rows += to_json_rows([[json_safe(value) for value in fetched[0]]])
-                chars += size(rows[-1])
-        return rows, ""
-    except psycopg.Error as error:
-        return None, pg.detail(error, dsn)
-    finally:
-        if not connection.closed:
-            connection.rollback()
+        return sql_tools.read(connection, statement, budget), ""
+    except (ToolError, ServiceFailure) as error:
+        return None, str(error)
 
 
 def judge(
@@ -210,19 +166,19 @@ def judge(
     question: Question,
     stored: list[list[object]],
     sql: str | None,
-    dsn: str,
 ) -> tuple[Outcome, str, list[list[object]] | None]:
     """What became of a model's query: the outcome, one line of detail and the rows it gave."""
     if sql is None:
         return "no_query", "", None
-    rows, detail = run(connection, sql, dsn)
-    if rows is None:
+    result, detail = run(connection, sql)
+    if result is None:
         return "sql_error", detail, None
-    if sum(map(size, rows)) > MAX_CHARS:
-        # Its rows are not kept: they would be one line of the file of runs.
-        return "wrong_rows", f"more than {MAX_CHARS} characters, {len(stored)} stored", None
-    if len(rows) > MAX_ROWS:
-        return "wrong_rows", f"more than {MAX_ROWS} rows, {len(stored)} stored", rows
+    if result.more:
+        # No stored answer comes near the limits of the read, so a result past them is wrong.
+        # Its rows are not kept: they are a part of the result.
+        detail = f"more than {MAX_ROWS} rows or {MAX_CHARS} characters, {len(stored)} stored"
+        return "wrong_rows", detail, None
+    rows = to_json_rows(result.rows)
     if scorer.is_correct(question, stored, rows):
         return "correct", "", rows
     return "wrong_rows", f"{len(rows)} rows, {len(stored)} stored", rows
@@ -231,7 +187,8 @@ def judge(
 def chat(
     client: httpx.Client, url: str, model: str, reply: Reply, seed: int, text: str
 ) -> dict[str, Any]:
-    """One request to Ollama's chat endpoint, and its answer as Ollama sent it."""
+    """One request to Ollama's chat endpoint, and its answer as Ollama sent it. `ModelFailure`
+    when Ollama cannot be asked or its answer is not a JSON object."""
     body: dict[str, Any] = {
         "model": model,
         "stream": False,
@@ -243,23 +200,7 @@ def chat(
     }
     if reply == "json":
         body["format"] = JSON_FORMAT
-    answer = client.post(f"{url}/api/chat", json=body)
-    answer.raise_for_status()
-    result: object = answer.json()
-    if not isinstance(result, dict):
-        raise ValueError("the answer is JSON and no object")
-    return result
-
-
-def unload(client: httpx.Client, url: str, model: str) -> str | None:
-    """Ask Ollama to drop a model from memory, so the next one does not load beside it.
-    Returns why it could not, or None when Ollama took the request."""
-    try:
-        answer = client.post(f"{url}/api/generate", json={"model": model, "keep_alive": 0})
-        answer.raise_for_status()
-    except httpx.HTTPError as error:
-        return redaction.detail(error)
-    return None
+    return ollama_chat(client, url, body)
 
 
 def ask(
@@ -281,14 +222,13 @@ def ask(
     started = time.monotonic()
     try:
         body = chat(client, settings.ollama_url, model, reply, seed, text)
-    except (httpx.HTTPError, ValueError) as error:
-        # A ValueError is an answer from Ollama that is no JSON, or JSON and no object.
+    except ModelFailure as error:
         seconds = time.monotonic() - started
-        outcome, detail = "model_error", redaction.detail(error)
+        outcome, detail = "model_error", str(error)
     else:
         seconds = time.monotonic() - started
         sql = extract(_text(_message(body).get("content")), reply)
-        outcome, detail, rows = judge(connection, question, stored, sql, settings.postgres_dsn)
+        outcome, detail, rows = judge(connection, question, stored, sql)
     return Run(
         model=model,
         reply=reply,
@@ -374,7 +314,7 @@ def ask_models(
 
     The run ends early when the connection to Postgres is lost and when the user interrupts
     it. The runs written by then are returned, and the model at work is asked to leave."""
-    schema, concepts = schema_text(), concept_rows(connection)
+    schema, concepts = load.tables_sql(), concept_rows(connection)
     prompts = {question.id: prompt(question, schema, concepts) for question in every}
     runs: list[Run] = []
     clean = True
@@ -435,8 +375,8 @@ def warm_up(client: httpx.Client, url: str, model: str, reply: Reply) -> str | N
     could not be asked, or None when it answered."""
     try:
         chat(client, url, model, reply, SEEDS[0], WARM_UP)
-    except (httpx.HTTPError, ValueError) as error:
-        return redaction.detail(error)
+    except ModelFailure as error:
+        return str(error)
     return None
 
 
@@ -476,12 +416,14 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     except QuestionError as error:
         err.write(f"questions: {error}\n")
         return 1
-    dsn = settings.postgres_dsn
+    dsn = settings.postgres_reader_dsn
     try:
-        connection = read_only_connection(dsn)
+        connection = pg.connect(dsn)
     except pg.ConnectError as error:
         err.write(f"postgres: {error}\n")
         return 1
+    # Every transaction is read-only: the reader refuses a connection that is not.
+    connection.read_only = True
     try:
         with (
             connection,

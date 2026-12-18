@@ -7,6 +7,9 @@ from typing import Any
 import httpx
 import pytest
 
+from semantic_lab.agent.model import ModelFailure
+from semantic_lab.agent.tools.base import MAX_CHARS, MAX_ROWS, ServiceFailure, ToolError
+from semantic_lab.agent.tools.sql import Rows
 from semantic_lab.evals import questions
 from semantic_lab.evals.questions import Question
 from tests.support import envfile, sql_baseline
@@ -15,6 +18,7 @@ from tests.support.sql_baseline import Outcome, Reply, Run
 
 STACK_ENV = ROOT / "tests" / "stack.env"
 PASSWORD = "hunter2-secret"
+FAILURE = "ollama: request failed with ConnectError"
 URL = "http://ollama.test"
 STORED: list[list[object]] = [["cafe", 4482], ["shop", 3227]]
 DEV = """
@@ -69,14 +73,6 @@ def a_run(model: str, name: str, seed: int, outcome: Outcome, seconds: float = 1
         sql=None,
         rows=None,
     )
-
-
-def test_the_schema_starts_at_the_first_table_and_leaves_the_drop_out() -> None:
-    schema = sql_baseline.schema_text()
-
-    assert schema.startswith("create table concept (")
-    assert "drop table" not in schema
-    assert "create table order_line (" in schema
 
 
 def test_the_prompt_holds_the_schema_the_concepts_the_question_and_its_columns() -> None:
@@ -137,30 +133,32 @@ def test_a_query_that_is_no_text_postgres_can_be_sent_is_no_query(reply: Reply) 
 class Runner:
     """Stands in for `sql_baseline.run`: answers a statement from a table and counts the calls."""
 
-    def __init__(self, answers: dict[str, tuple[list[list[object]] | None, str]]) -> None:
+    def __init__(self, answers: dict[str, tuple[Rows | None, str]]) -> None:
         self.answers = answers
         self.statements: list[str] = []
 
-    def __call__(
-        self, connection: object, statement: str, dsn: str
-    ) -> tuple[list[list[object]] | None, str]:
+    def __call__(self, connection: object, statement: str) -> tuple[Rows | None, str]:
         self.statements.append(statement)
         return self.answers[statement]
 
 
+def rows_of(rows: list[list[object]], more: bool = False) -> Rows:
+    return Rows(("segment", "orders"), rows, more)
+
+
 def judged(
-    monkeypatch: pytest.MonkeyPatch, sql: str | None, answer: tuple[list[list[object]] | None, str]
+    monkeypatch: pytest.MonkeyPatch, sql: str | None, answer: tuple[Rows | None, str]
 ) -> tuple[tuple[Outcome, str, list[list[object]] | None], Runner]:
     runner = Runner({} if sql is None else {sql: answer})
     monkeypatch.setattr(sql_baseline, "run", runner)
     connection: Any = object()
-    return sql_baseline.judge(connection, question(), STORED, sql, "dsn"), runner
+    return sql_baseline.judge(connection, question(), STORED, sql), runner
 
 
 def test_a_reply_with_no_query_is_judged_without_the_database(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    verdict, runner = judged(monkeypatch, None, (STORED, ""))
+    verdict, runner = judged(monkeypatch, None, (rows_of(STORED), ""))
 
     assert verdict == ("no_query", "", None)
     assert runner.statements == []
@@ -187,44 +185,55 @@ def test_a_query_the_database_refuses_is_an_sql_error_with_its_reason(
 
 
 def test_the_stored_rows_are_correct_and_others_are_wrong(monkeypatch: pytest.MonkeyPatch) -> None:
-    right, runner = judged(monkeypatch, "select 1;", (STORED[::-1], ""))
-    wrong, _ = judged(monkeypatch, "select 1", (STORED[:1], ""))
+    right, runner = judged(monkeypatch, "select 1;", (rows_of(STORED[::-1]), ""))
+    wrong, _ = judged(monkeypatch, "select 1", (rows_of(STORED[:1]), ""))
 
     assert right == ("correct", "", STORED[::-1])
     assert runner.statements == ["select 1;"]
     assert wrong == ("wrong_rows", "1 rows, 2 stored", STORED[:1])
 
 
-def test_a_result_longer_than_any_stored_answer_is_wrong(monkeypatch: pytest.MonkeyPatch) -> None:
-    rows: list[list[object]] = [["cafe", n] for n in range(sql_baseline.MAX_ROWS + 1)]
-
-    verdict, _ = judged(monkeypatch, "select 1", (rows, ""))
-
-    assert verdict == ("wrong_rows", "more than 200 rows, 2 stored", rows)
-
-
-def test_a_result_larger_than_any_stored_answer_is_wrong_and_its_rows_are_not_kept(
+def test_a_result_the_read_cut_is_wrong_and_its_rows_are_not_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1,000,001 characters in two rows: one more than the limit.
-    rows: list[list[object]] = [["x" * 600_000, 1], ["y" * 399_999, 2]]
+    rows: list[list[object]] = [["cafe", n] for n in range(MAX_ROWS)]
 
-    verdict, _ = judged(monkeypatch, "select 1", (rows, ""))
+    verdict, _ = judged(monkeypatch, "select 1", (rows_of(rows, more=True), ""))
 
-    assert verdict == ("wrong_rows", "more than 1000000 characters, 2 stored", None)
+    assert verdict == ("wrong_rows", "more than 200 rows or 6000 characters, 2 stored", None)
 
 
-def test_a_result_of_exactly_the_largest_size_is_still_scored(
+def test_a_run_gives_the_rows_of_the_read_and_a_tool_error_is_its_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rows: list[list[object]] = [["x" * 600_000, 1], ["y" * 399_998, 2]]
+    result = rows_of(STORED)
+    connection: Any = object()
+    monkeypatch.setattr(sql_baseline.sql_tools, "read", lambda connection, statement, *rest: result)
 
-    verdict, _ = judged(monkeypatch, "select 1", (rows, ""))
+    assert sql_baseline.run(connection, "select 1") == (result, "")
 
-    assert verdict == ("wrong_rows", "2 rows, 2 stored", rows)
+    def refused(connection: object, statement: str, *rest: object) -> Rows:
+        raise ToolError("UndefinedColumn: no such column")
+
+    monkeypatch.setattr(sql_baseline.sql_tools, "read", refused)
+
+    assert sql_baseline.run(connection, "select 1") == (None, "UndefinedColumn: no such column")
 
 
-def test_no_stored_answer_of_the_repository_comes_near_the_largest_size() -> None:
+def test_a_service_failure_is_an_sql_error_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    def lost(connection: object, statement: str, *rest: object) -> Rows:
+        raise ServiceFailure("postgres", "the connection was lost")
+
+    connection: Any = object()
+    monkeypatch.setattr(sql_baseline.sql_tools, "read", lost)
+
+    assert sql_baseline.run(connection, "select 1") == (
+        None,
+        "postgres: the connection was lost",
+    )
+
+
+def test_every_stored_answer_of_the_repository_is_far_under_the_largest_result() -> None:
     directory = ROOT / "questions"
     every = questions.load(directory / "dev.toml") + questions.load(directory / "heldout.toml")
     sizes = [
@@ -233,7 +242,7 @@ def test_no_stored_answer_of_the_repository_comes_near_the_largest_size() -> Non
         for asked in every
     ]
 
-    assert len(sizes) >= 12 and max(sizes) * 100 < sql_baseline.MAX_CHARS
+    assert len(sizes) >= 12 and max(sizes) * 5 < MAX_CHARS
 
 
 def recorded(handler_seen: list[dict[str, Any]], reply: Reply) -> dict[str, Any]:
@@ -273,12 +282,12 @@ def test_a_json_reply_is_asked_for_with_a_schema_and_no_word_about_fences() -> N
     assert "fenced" not in body["messages"][0]["content"]
 
 
-def test_a_chat_request_ollama_refuses_raises() -> None:
+def test_a_chat_request_ollama_refuses_raises_a_model_failure() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(500, text="out of memory")
+        return httpx.Response(500, json={"error": "out of memory"})
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(ModelFailure, match="^ollama: HTTP 500: out of memory$"):
             sql_baseline.chat(client, URL, "a-model", "fenced", 7, "the prompt")
 
 
@@ -287,7 +296,7 @@ def test_an_answer_that_is_json_and_no_object_raises() -> None:
         return httpx.Response(200, json=[1, 2])
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        with pytest.raises(ValueError, match="no object"):
+        with pytest.raises(ModelFailure, match="^ollama: .*no JSON object"):
             sql_baseline.chat(client, URL, "a-model", "fenced", 7, "the prompt")
 
 
@@ -314,8 +323,8 @@ def test_a_model_ollama_does_not_unload_comes_back_with_the_reason() -> None:
     def absent(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")
 
-    assert (unloaded(refusing) or "").startswith("HTTPStatusError: Server error '500 ")
-    assert unloaded(absent) == "ConnectError: connection refused"
+    assert unloaded(refusing) == "ollama: HTTP 500"
+    assert unloaded(absent) == "ollama: request failed with ConnectError"
 
 
 def test_the_summary_counts_a_question_only_when_every_seed_got_it_right() -> None:
@@ -365,7 +374,7 @@ class Model:
         asked = "warm-up" if warm_up else text.split("Question: ")[1].splitlines()[0]
         self.calls.append((model, seed, asked))
         if (model, asked) in self.failing:
-            raise httpx.ConnectError("connection refused")
+            raise ModelFailure(FAILURE)
         sql = "select 1" if "orders" in text else "select 2"
         return {
             "message": {"content": f"```sql\n{sql}\n```", "thinking": "hm"},
@@ -390,9 +399,9 @@ def directory(tmp_path: Path) -> Path:
 def faked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Postgres and the unloading of a model replaced. Returns the models that were unloaded."""
     unloaded: list[str] = []
-    answers: dict[str, tuple[list[list[object]] | None, str]] = {
-        "select 1": (STORED, ""),
-        "select 2": ([[168996.004]], ""),
+    answers: dict[str, tuple[Rows | None, str]] = {
+        "select 1": (rows_of(STORED), ""),
+        "select 2": (Rows(("kg",), [[168996.004]], False), ""),
     }
     monkeypatch.setattr(sql_baseline.pg, "connect", lambda dsn: FakeConnection())
     monkeypatch.setattr(sql_baseline, "concept_rows", lambda connection: "key | scheme")
@@ -464,6 +473,26 @@ def test_every_question_is_asked_with_every_seed_and_each_run_is_a_line_of_the_f
     assert len(lines) == 7
 
 
+def test_the_run_connects_as_the_reader_and_every_transaction_is_read_only(
+    directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened = FakeConnection()
+    dsns: list[str] = []
+
+    def connect(dsn: str) -> FakeConnection:
+        dsns.append(dsn)
+        return opened
+
+    monkeypatch.setattr(sql_baseline.pg, "connect", connect)
+    monkeypatch.setattr(sql_baseline, "chat", Model())
+
+    code, _, _ = run_main(directory, tmp_path / "runs.jsonl", "small")
+
+    assert code == 0
+    assert dsns == [envfile.read(STACK_ENV)["SEMANTIC_LAB_POSTGRES_READER_DSN"]]
+    assert opened.read_only is True
+
+
 def test_a_model_that_cannot_be_loaded_is_named_and_the_next_one_is_still_asked(
     directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -473,7 +502,7 @@ def test_a_model_that_cannot_be_loaded_is_named_and_the_next_one_is_still_asked(
     code, lines, err = run_main(directory, out_file, "absent", "small")
 
     assert code == 1
-    assert err == "absent: not asked: ConnectError: connection refused\n"
+    assert err == f"absent: not asked: {FAILURE}\n"
     runs = [json.loads(line) for line in out_file.read_text(encoding="utf-8").splitlines()]
     assert {run["model"] for run in runs} == {"small"}
     assert len(runs) == 6
@@ -513,13 +542,13 @@ def test_a_model_that_never_loaded_is_not_named_again_when_it_cannot_be_unloaded
     monkeypatch.setattr(
         sql_baseline,
         "unload",
-        lambda client, url, model: "HTTPStatusError: 404" if model == "absent" else None,
+        lambda client, url, model: "ollama: HTTP 404" if model == "absent" else None,
     )
 
     code, _, err = run_main(directory, tmp_path / "runs.jsonl", "absent", "small")
 
     assert code == 1
-    assert err == "absent: not asked: ConnectError: connection refused\n"
+    assert err == f"absent: not asked: {FAILURE}\n"
 
 
 def test_a_model_that_stays_loaded_is_named_and_the_run_does_not_end_clean(
@@ -546,9 +575,7 @@ def test_a_lost_connection_ends_the_run_after_the_line_of_the_query_that_lost_it
 ) -> None:
     reason = "AdminShutdown: terminating connection due to administrator command"
 
-    def losing(
-        connection: FakeConnection, statement: str, dsn: str
-    ) -> tuple[list[list[object]] | None, str]:
+    def losing(connection: FakeConnection, statement: str) -> tuple[Rows | None, str]:
         connection.closed = True
         return None, reason
 
@@ -629,7 +656,7 @@ def test_a_request_that_fails_is_that_run_and_the_next_question_is_still_asked(
     assert (code, err) == (0, "")
     runs = [json.loads(line) for line in out_file.read_text(encoding="utf-8").splitlines()]
     assert [run["outcome"] for run in runs] == ["model_error", "wrong_rows"] * 3
-    assert runs[0]["detail"] == "ConnectError: connection refused"
+    assert runs[0]["detail"] == FAILURE
     assert (runs[0]["sql"], runs[0]["rows"], runs[0]["thinking_chars"]) == (None, None, 0)
     assert lines[-1].endswith("  model_error 3, wrong_rows 3")
 
@@ -643,7 +670,7 @@ def test_an_answer_ollama_garbles_is_that_run_and_the_next_question_is_still_ask
         client: object, url: str, name: str, reply: Reply, seed: int, text: str
     ) -> dict[str, Any]:
         if "orders" in text:
-            raise ValueError("the answer is JSON and no object")
+            raise ModelFailure("ollama: the answer is no JSON object")
         return model(client, url, name, reply, seed, text)
 
     monkeypatch.setattr(sql_baseline, "chat", garbled)
@@ -654,7 +681,7 @@ def test_an_answer_ollama_garbles_is_that_run_and_the_next_question_is_still_ask
     assert (code, err) == (0, "")
     runs = [json.loads(line) for line in out_file.read_text(encoding="utf-8").splitlines()]
     assert [run["outcome"] for run in runs] == ["model_error", "wrong_rows"] * 3
-    assert runs[0]["detail"] == "ValueError: the answer is JSON and no object"
+    assert runs[0]["detail"] == "ollama: the answer is no JSON object"
 
 
 def test_a_run_that_asked_no_model_leaves_no_file(
@@ -800,7 +827,7 @@ def test_postgres_down_exits_1_with_one_line_no_password_and_no_file(
     directory: Path, tmp_path: Path
 ) -> None:
     env = envfile.read(STACK_ENV)
-    env["SEMANTIC_LAB_POSTGRES_DSN"] = f"postgresql://lab:{PASSWORD}@127.0.0.1:1/lab"
+    env["SEMANTIC_LAB_POSTGRES_READER_DSN"] = f"postgresql://lab_reader:{PASSWORD}@127.0.0.1:1/lab"
     out, err = io.StringIO(), io.StringIO()
     out_file = tmp_path / "runs.jsonl"
     argv = ["--reply", "fenced", "--out", str(out_file), "--questions-dir", str(directory), "small"]
