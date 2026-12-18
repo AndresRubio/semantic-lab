@@ -21,6 +21,12 @@ def driver(projected) -> Iterator[neo4j.Driver]:
         opened.close()
 
 
+def _raw(driver: neo4j.Driver, cypher: str) -> list[list[object]]:
+    """The text sent as it is in a read transaction, past the refusal of `query.read`."""
+    with driver.session() as session:
+        return session.execute_read(lambda tx: [record.values() for record in tx.run(cypher)])
+
+
 def _probe_count(driver: neo4j.Driver) -> object:
     return query.read(driver, "MATCH (n:Probe) RETURN count(n) AS n").rows[0][0]
 
@@ -105,12 +111,6 @@ def test_without_a_limit_every_row_comes_and_more_is_false(driver: neo4j.Driver)
     assert result.more is False
 
 
-def _raw(driver: neo4j.Driver, cypher: str) -> list[list[object]]:
-    """The text sent as it is in a read transaction, past the refusal of `query.read`."""
-    with driver.session() as session:
-        return session.execute_read(lambda tx: [record.values() for record in tx.run(cypher)])
-
-
 @pytest.mark.parametrize(
     "cypher",
     [
@@ -124,6 +124,29 @@ def test_a_read_transaction_runs_a_procedure_so_the_refusal_is_the_only_gate(
     assert _raw(driver, cypher)
     with pytest.raises(query.QueryError):
         query.read(driver, cypher)
+
+
+def test_a_read_transaction_runs_show_and_terminate_so_the_refusal_is_the_only_gate(
+    driver: neo4j.Driver,
+) -> None:
+    assert _raw(driver, "SHOW SETTINGS YIELD name RETURN name LIMIT 1")
+    # The server runs the command: it answers with one row for the transaction it names.
+    assert len(_raw(driver, "TERMINATE TRANSACTIONS 'neo4j-transaction-0'")) == 1
+
+
+@pytest.mark.parametrize(
+    ("cypher", "reason"),
+    [
+        ("SHOW USERS YIELD user RETURN user", "refused: SHOW is not allowed"),
+        ("SHOW SETTINGS", "refused: SHOW is not allowed"),
+        ("TERMINATE TRANSACTIONS 'neo4j-transaction-0'", "refused: TERMINATE is not allowed"),
+    ],
+)
+def test_read_refuses_show_and_terminate(driver: neo4j.Driver, cypher: str, reason: str) -> None:
+    with pytest.raises(query.QueryError) as refused:
+        query.read(driver, cypher)
+
+    assert str(refused.value) == reason
 
 
 def test_a_read_transaction_loads_a_file_so_the_refusal_is_the_only_gate(
@@ -190,7 +213,8 @@ SCHEMA_AND_ADMINISTRATION = {
 
 
 def _names(driver: neo4j.Driver, cypher: str) -> list[str]:
-    return sorted(str(row[0]) for row in query.read(driver, cypher).rows)
+    # `read` refuses SHOW, so the lists come from a read transaction of the driver itself.
+    return sorted(str(row[0]) for row in _raw(driver, cypher))
 
 
 def _schema_and_users(driver: neo4j.Driver) -> tuple[list[str], list[str], list[str]]:

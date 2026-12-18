@@ -41,6 +41,8 @@ def test_a_value_inside_a_list_names_the_column_too() -> None:
 CALL_REASON = "refused: CALL is not allowed"
 LOAD_REASON = "refused: LOAD CSV is not allowed"
 ESCAPE_REASON = "refused: a \\u escape is not allowed"
+SHOW_REASON = "refused: SHOW is not allowed"
+TERMINATE_REASON = "refused: TERMINATE is not allowed"
 
 
 @pytest.mark.parametrize(
@@ -131,8 +133,91 @@ def test_a_word_that_only_contains_call_or_load_passes(cypher: str) -> None:
     assert query.refusal(cypher) is None
 
 
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "SHOW PROCEDURES",
+        "show settings",
+        "SHOW TRANSACTIONS",
+        "SHOW CONSTRAINTS YIELD name RETURN name",
+        "ShOw FUNCTIONS",
+        "SHOW/**/SETTINGS",
+        "SHOW//x\nSETTINGS",
+        "SHOW\tSETTINGS",
+        "SHOW\u00a0SETTINGS",
+        "SHOW\u3000SETTINGS",
+        "SHOW\x85SETTINGS",
+        "SHOW\u2028SETTINGS",
+        "SHOW`SETTINGS`",
+        "`SHOW` SETTINGS",
+        "CYPHER runtime=slotted SHOW SETTINGS",
+        "CYPHER 5 SHOW SETTINGS",
+        "USE neo4j SHOW SETTINGS",
+        "SHOW SETTINGS YIELD name RETURN name LIMIT 2",
+    ],
+)
+def test_a_show_is_refused(cypher: str) -> None:
+    assert query.refusal(cypher) == SHOW_REASON
+
+
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "TERMINATE TRANSACTIONS 'x'",
+        "terminate transaction 'x'",
+        "TeRmInAtE TRANSACTIONS 'x'",
+        "TERMINATE/**/TRANSACTIONS 'x'",
+        "TERMINATE//x\nTRANSACTIONS 'x'",
+        "TERMINATE\tTRANSACTIONS 'x'",
+        "TERMINATE\u00a0TRANSACTIONS 'x'",
+        "TERMINATE\u3000TRANSACTIONS 'x'",
+        "TERMINATE\x85TRANSACTIONS 'x'",
+        "TERMINATE`TRANSACTIONS` 'x'",
+        "CYPHER 5 TERMINATE TRANSACTIONS 'x'",
+        "USE neo4j TERMINATE TRANSACTIONS 'x'",
+    ],
+)
+def test_a_terminate_is_refused(cypher: str) -> None:
+    assert query.refusal(cypher) == TERMINATE_REASON
+
+
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "MATCH (p:Product) RETURN p.name AS showcase",
+        "MATCH (n) RETURN n.code AS terminated",
+        "MATCH (n) RETURN n.reshow, n.terminator",
+    ],
+)
+def test_a_word_that_only_contains_show_or_terminate_passes(cypher: str) -> None:
+    assert query.refusal(cypher) is None
+
+
+def test_a_show_or_terminate_in_a_text_with_a_call_gives_the_call_reason() -> None:
+    assert query.refusal("SHOW SETTINGS CALL x()") == CALL_REASON
+
+
+def test_read_refuses_show_and_terminate_before_it_opens_a_session() -> None:
+    driver: neo4j.Driver = _NoDriver()  # type: ignore[assignment]
+
+    for cypher, reason in (
+        ("SHOW USERS YIELD user RETURN user", SHOW_REASON),
+        ("TERMINATE TRANSACTIONS 'x'", TERMINATE_REASON),
+    ):
+        with pytest.raises(query.QueryError) as raised:
+            query.read(driver, cypher)
+
+        assert str(raised.value) == reason
+
+
 def test_every_reason_is_one_line() -> None:
-    for cypher in ("CALL x()", "LOAD CSV FROM 'x' AS r RETURN r", "\\u0043ALL x()"):
+    for cypher in (
+        "CALL x()",
+        "LOAD CSV FROM 'x' AS r RETURN r",
+        "\\u0043ALL x()",
+        "SHOW SETTINGS",
+        "TERMINATE TRANSACTIONS 'x'",
+    ):
         reason = query.refusal(cypher)
         assert reason is not None
         assert len(reason.splitlines()) == 1

@@ -13,10 +13,16 @@ READ_TIMEOUT_SECONDS = 30.0
 
 # A read transaction does not stop a procedure call or a file load: `CALL dbms.listConfig()` and
 # `LOAD CSV FROM 'http://...'` both run in one. Neo4j also decodes `\uXXXX` before it parses, so
-# `\u0043ALL` is `CALL`. The check is blunt on purpose: it does not tell a string or a comment
-# from code, so it refuses `'call'` and `CALL { ... }` too.
-_CALL = re.compile(r"\bcall\b", re.IGNORECASE)
-_LOAD = re.compile(r"\bload\b", re.IGNORECASE)
+# `\u0043ALL` is `CALL`. `SHOW SETTINGS` and `SHOW TRANSACTIONS` give what `dbms.listConfig` and
+# the other procedures gave, and `TERMINATE TRANSACTIONS` ends another session's query, and all of
+# them run in a read transaction too (measured on the test stack). The check is blunt on purpose:
+# it does not tell a string or a comment from code, so it refuses `'call'` and `CALL { ... }` too.
+_WORDS = (
+    (re.compile(r"\bcall\b", re.IGNORECASE), "refused: CALL is not allowed"),
+    (re.compile(r"\bload\b", re.IGNORECASE), "refused: LOAD CSV is not allowed"),
+    (re.compile(r"\bshow\b", re.IGNORECASE), "refused: SHOW is not allowed"),
+    (re.compile(r"\bterminate\b", re.IGNORECASE), "refused: TERMINATE is not allowed"),
+)
 _ESCAPE = "\\u"
 
 
@@ -35,10 +41,9 @@ def refusal(cypher: str) -> str | None:
     """Why `read` will not send this text, or None when it will."""
     if _ESCAPE in cypher:
         return "refused: a \\u escape is not allowed"
-    if _CALL.search(cypher):
-        return "refused: CALL is not allowed"
-    if _LOAD.search(cypher):
-        return "refused: LOAD CSV is not allowed"
+    for word, reason in _WORDS:
+        if word.search(cypher):
+            return reason
     return None
 
 
