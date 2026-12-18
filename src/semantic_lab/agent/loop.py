@@ -17,6 +17,7 @@ from semantic_lab.agent.tools.base import (
     check_names,
     dumps,
     joined,
+    one_line,
     shown,
 )
 from semantic_lab.agent.trace import Event, blanked
@@ -64,12 +65,22 @@ def run(
 
     Every event goes through `blanked` before `emit`, and so does every text the model is
     shown and every text in the `Run`. `columns` of none or of no name means the caller named
-    none. A tool that raises neither `ToolError` nor `ServiceFailure` ends the run as
-    `service_error`, with its class name as the detail and no message: no change to the call
-    helps, and the message of an exception may hold what no list of secrets names.
+    none.
+
+    Raises ValueError for a negative `step_limit` and TypeError for `secrets` given as one
+    text, which would blank every character, both before any event. An exception that no
+    failure of the model or of a tool stands for, a `ModelFailure`, a `ToolError` or a
+    `ServiceFailure`, is a bug or a fault nobody planned for: the trace is closed first, with
+    an `end` event (`model_error` for the model, `service_error` for a tool, after the step's
+    `call` event) whose detail is `<name>: failed with <ClassName>`, and then the exception
+    itself is raised again, unchanged, and `run` returns no `Run`. Its message goes into no
+    event, because it may hold what no list of secrets names. A `BaseException` that is no
+    `Exception`, a `KeyboardInterrupt` for one, is left alone and closes nothing.
     """
     if step_limit < 0:
         raise ValueError("step_limit must be 0 or more")
+    if isinstance(secrets, str):
+        raise TypeError("secrets must be a list of texts, not one text")
     named = list(columns) if columns else None
     session = _Session(
         model=model,
@@ -99,6 +110,9 @@ def run(
             return session.finish("context_full", str(error))
         except ModelFailure as error:
             return session.finish("model_error", str(error))
+        except Exception as error:
+            session.finish("model_error", f"{model.name}: failed with {type(error).__name__}")
+            raise
         if reply.call is None:
             text = _cut(session.hide(reply.text))
             return session.finish("no_call", _why_no_call(reply), text=text)
@@ -131,6 +145,7 @@ class _Attempt:
     seconds: float = 0.0
     answer: Answer | None = None
     failure: str | None = None
+    raised: Exception | None = None  # what no failure stands for: the run lets it out
 
 
 @dataclass
@@ -172,7 +187,10 @@ class _Session:
         if attempt.answer is not None:
             return self.finish("answered", "", attempt.answer)
         if attempt.failure is not None:
-            return self.finish("service_error", attempt.failure)
+            ended = self.finish("service_error", attempt.failure)
+            if attempt.raised is not None:
+                raise attempt.raised
+            return ended
         sent = call.arguments if isinstance(call.arguments, Mapping) else {}
         shown_call = Call(self.hide(call.tool), _hidden_map(shown(sent), self.secrets))
         self.turns.append(Turn(shown_call, attempt.text))
@@ -194,9 +212,9 @@ class _Session:
             result = self.refused(error)
         except ServiceFailure as error:
             result = _Attempt(error=str(error), failure=str(error))
-        except Exception as error:  # a store may fail with any type, and none can be fixed
+        except Exception as error:  # neither failure a tool plans for
             detail = f"{call.tool}: failed with {type(error).__name__}"
-            result = _Attempt(error=detail, failure=detail)
+            result = _Attempt(error=detail, failure=detail, raised=error)
         else:
             result = _Attempt(text=self.hide(output.text), rows=output.rows, cut=output.cut)
         result.seconds = self.clock() - before
@@ -209,13 +227,15 @@ class _Session:
         if not call.tool:
             raise ToolError(f"the call names no tool; the tools are {joined(names)}")
         if call.tool not in names:
-            raise ToolError(f"{call.tool} is no tool here; the tools are {joined(names)}")
+            name = one_line(call.tool)
+            raise ToolError(f"{name} is no tool here; the tools are {joined(names)}")
         self.arguments_of(call)
         return self.tools.get(call.tool)
 
     def arguments_of(self, call: Call) -> Mapping[str, object]:
         if not isinstance(call.arguments, Mapping):
-            raise ToolError(f"the arguments of {call.tool} must be an object")
+            kind = _kind_of(call.arguments)
+            raise ToolError(f"the arguments of {call.tool} must be an object, not {kind}")
         return call.arguments
 
     def final_arguments(self, call: Call) -> Mapping[str, object]:
@@ -283,10 +303,28 @@ def _hidden_map(value: object, secrets: Sequence[str]) -> Mapping[str, object]:
     return blank
 
 
+def _kind_of(value: object) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true or false"
+    if isinstance(value, int | float):
+        return "a number"
+    if isinstance(value, str):
+        return "a text"
+    if isinstance(value, list | tuple):
+        return "a list"
+    return f"a {type(value).__name__}"
+
+
 def _fingerprint(value: object) -> object:
     """A value as the model sent it, to tell whether two calls are the same. The order of a
     map's keys does not count, and the type of a number does: 5, 5.0 and true are three values,
-    because a tool may refuse one and accept another."""
+    because a tool may refuse one and accept another.
+
+    It runs on `shown(arguments)`, which stops at `MAX_DEPTH` levels of nesting, so calls that
+    differ only deeper than that count as one. A model that nests so deep sends no call worth
+    telling apart, and the walk then needs no depth guard of its own."""
     if isinstance(value, Mapping):
         items = sorted(((str(key), _fingerprint(item)) for key, item in value.items()), key=_name)
         return ("map", tuple(items))

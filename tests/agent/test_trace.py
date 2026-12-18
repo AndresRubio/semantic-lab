@@ -91,6 +91,11 @@ def test_blanked_takes_a_secret_as_a_json_text_escapes_it() -> None:
     assert blanked(trace.line({"t": secret}), [secret]) == '{"t": "***"}'
 
 
+def test_secrets_given_as_one_text_are_refused() -> None:
+    with pytest.raises(TypeError, match="secrets"):
+        blanked("hunter2", "hunter2")
+
+
 def test_blanked_keeps_a_tuple_a_tuple() -> None:
     assert blanked(("hunter2", 1), ["hunter2"]) == ("***", 1)
 

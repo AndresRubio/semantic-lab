@@ -1,6 +1,6 @@
 import itertools
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import pytest
@@ -244,7 +244,7 @@ def test_arguments_that_are_no_map_go_back_as_an_error_and_the_tool_does_not_run
 
     outcome, events, model = go([bad, FINAL], meta)
 
-    refusal = "the arguments of cube_meta must be an object"
+    refusal = "the arguments of cube_meta must be an object, not a list"
     assert model.seen[1][2][0].result == json.dumps({"error": refusal})
     assert model.seen[1][2][0].call == Call("cube_meta", {})
     assert events[1]["arguments"] == ["sales.revenue"]
@@ -534,20 +534,118 @@ def test_a_store_that_does_not_answer_ends_the_run_as_service_error() -> None:
     assert len(model.seen) == 1
 
 
-def test_a_tool_that_raises_something_else_ends_the_run_as_service_error_with_no_message() -> None:
+def test_a_tool_that_raises_something_else_closes_the_trace_and_lets_the_exception_out() -> None:
     boom = RuntimeError("connection to postgresql://lab:hunter2@db/x failed")
     query = Fake("cube_query", [boom])
+    events: list[dict[str, object]] = []
 
-    outcome, events, _ = go([call("cube_query"), FINAL], query)
+    with pytest.raises(RuntimeError) as caught:
+        run(
+            ScriptedModel([call("cube_query"), FINAL]),
+            "cube",
+            [query.tool()],
+            "q",
+            emit=events.append,
+            secrets=["hunter2"],
+            clock=ticking(),
+        )
 
-    assert outcome.outcome == "service_error"
-    assert outcome.detail == "cube_query: failed with RuntimeError"
-    assert "hunter2" not in json.dumps(events)
+    assert caught.value is boom
     assert kinds(events) == ["start", "call", "end"]
+    detail = "cube_query: failed with RuntimeError"
     assert events[1]["ok"] is False
-    assert events[1]["error"] == "cube_query: failed with RuntimeError"
+    assert events[1]["error"] == detail
     assert events[1]["seconds"] == 1.0
+    assert events[1]["chars"] == 0
     assert events[-1]["outcome"] == "service_error"
+    assert events[-1]["detail"] == detail
+    assert events[-1]["steps"] == 1
+    assert "hunter2" not in json.dumps(events)
+    assert "connection to" not in json.dumps(events)
+
+
+def test_a_tool_that_raises_something_else_runs_no_more_steps() -> None:
+    query = Fake("cube_query", [KeyError("x")])
+    model = ScriptedModel([call("cube_query"), FINAL])
+
+    with pytest.raises(KeyError):
+        run(model, "cube", [query.tool()], "q")
+
+    assert len(model.seen) == 1
+
+
+def test_a_model_that_raises_something_else_closes_the_trace_and_lets_the_exception_out() -> None:
+    boom = KeyError("token hunter2 not found")
+    model = ScriptedModel([call("cube_meta"), boom])
+    events: list[dict[str, object]] = []
+
+    with pytest.raises(KeyError) as caught:
+        run(
+            model,
+            "cube",
+            [Fake("cube_meta", [result("x")]).tool()],
+            "q",
+            emit=events.append,
+            secrets=["hunter2"],
+            clock=ticking(),
+        )
+
+    assert caught.value is boom
+    assert kinds(events) == ["start", "call", "end"]
+    assert events[-1]["outcome"] == "model_error"
+    assert events[-1]["detail"] == "scripted: failed with KeyError"
+    assert events[-1]["steps"] == 1
+    assert events[-1]["text"] is None
+    assert "hunter2" not in json.dumps(events)
+    assert "token" not in events[-1]["detail"]  # type: ignore[operator]  # a str
+
+
+def test_a_model_that_raises_on_its_first_request_still_gets_a_start_and_an_end() -> None:
+    boom = ValueError("bad")
+    events: list[dict[str, object]] = []
+
+    with pytest.raises(ValueError) as caught:
+        run(ScriptedModel([boom]), "cube", [], "q", emit=events.append, clock=ticking())
+
+    assert caught.value is boom
+    assert kinds(events) == ["start", "end"]
+    assert events[-1]["detail"] == "scripted: failed with ValueError"
+
+
+def test_a_model_failure_is_still_a_run_and_not_an_exception() -> None:
+    outcome, _, _ = go([ModelFailure("x")], Fake("cube_meta"))
+
+    assert outcome.outcome == "model_error"
+
+
+def test_what_is_no_exception_is_left_alone() -> None:
+    class Interrupted:
+        name = "interrupted"
+
+        def next_call(
+            self,
+            system: str,
+            question: str,
+            turns: Sequence[Turn],
+            tools: Sequence[ToolSpec],
+        ) -> Reply:
+            raise KeyboardInterrupt
+
+    events: list[dict[str, object]] = []
+
+    with pytest.raises(KeyboardInterrupt):
+        run(Interrupted(), "cube", [], "q", emit=events.append)
+
+    assert kinds(events) == ["start"]
+
+
+def test_secrets_given_as_one_text_are_refused_before_anything_happens() -> None:
+    events: list[dict[str, object]] = []
+
+    with pytest.raises(TypeError, match="secrets"):
+        run(ScriptedModel([]), "cube", [], "q", secrets="hunter2", emit=events.append)
+
+    assert events == []
 
 
 def test_a_final_answer_with_the_wrong_width_goes_back_and_a_second_one_ends_the_run() -> None:
@@ -603,7 +701,7 @@ def test_a_final_answer_with_arguments_that_are_no_map_goes_back_as_an_error() -
     outcome, events, _ = go([bad, FINAL], Fake("cube_meta"))
 
     assert outcome.steps == 2
-    assert events[1]["error"] == "the arguments of final_answer must be an object"
+    assert events[1]["error"] == "the arguments of final_answer must be an object, not a text"
 
 
 def test_an_empty_list_of_rows_is_an_answer() -> None:
@@ -769,3 +867,69 @@ def test_the_run_gives_the_clock_one_reading_at_the_start_the_end_and_around_eac
 
     assert len(readings) == 4
     assert outcome.seconds == 3.0
+
+
+@pytest.mark.parametrize(
+    ("sent", "kind"),
+    [
+        ("text", "a text"),
+        (4, "a number"),
+        (2.5, "a number"),
+        (True, "true or false"),
+        (None, "null"),
+        ([1], "a list"),
+    ],
+)
+def test_the_error_for_arguments_that_are_no_object_names_what_was_sent(
+    sent: object, kind: str
+) -> None:
+    bad = Reply(
+        call=Call("cube_meta", sent),  # type: ignore[arg-type]  # the point
+        text="",
+        seconds=0.0,
+        prompt_tokens=None,
+        output_tokens=None,
+        cut_short=False,
+    )
+
+    _, events, _ = go([bad, FINAL], Fake("cube_meta"))
+
+    assert events[1]["error"] == f"the arguments of cube_meta must be an object, not {kind}"
+
+
+def test_a_tool_name_with_a_line_break_is_shown_on_one_line() -> None:
+    _, events, model = go([call("sql\n  query\r\n;drop"), FINAL], Fake("cube_meta"))
+
+    error = events[1]["error"]
+    assert error == "sql query ;drop is no tool here; the tools are cube_meta and final_answer"
+    assert "\n" not in json.loads(model.seen[1][2][0].result)["error"]
+
+
+def test_a_very_long_tool_name_is_cut_in_the_message() -> None:
+    _, events, _ = go([call("x" * 5_000), FINAL], Fake("cube_meta"))
+
+    error = str(events[1]["error"])
+    assert len(error) < 300
+    assert error.startswith("x" * 20)
+    assert "..." in error
+    assert error.endswith("the tools are cube_meta and final_answer")
+
+
+def test_calls_that_differ_only_below_the_depth_the_trace_keeps_count_as_one() -> None:
+    """The comparison runs on what the trace shows, which stops at 20 levels, so three
+    calls that differ only deeper than that are the same call. A model that nests this
+    deep is no case worth a second comparison of its own."""
+
+    def nested(leaf: object) -> object:
+        value = leaf
+        for _ in range(25):
+            value = [value]
+        return value
+
+    query = Fake("cube_query", [result("x")])
+
+    outcome, _, _ = go(
+        [call("cube_query", deep=nested(n)) for n in range(3)], query
+    )
+
+    assert outcome.outcome == "repeated_call"

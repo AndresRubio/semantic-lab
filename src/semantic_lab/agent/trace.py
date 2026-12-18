@@ -106,6 +106,8 @@ def blanked(value: object, secrets: Sequence[str]) -> object:
     backslash in a secret has an escape. The longer secret goes first, so one that holds
     another is taken whole.
     """
+    if isinstance(secrets, str):
+        raise TypeError("secrets must be a list of texts, not one text")
     pattern = _pattern(tuple(secrets))
     return value if pattern is None else _blank(value, pattern)
 
