@@ -369,3 +369,63 @@ def test_no_statement_of_the_rebuild_holds_the_password(
         load.rebuild(connection, taxonomy, dataset, _reader(seeded))
     assert any("SCRAM-SHA-256$" in text for text in _Recording.seen)
     assert not [text for text in _Recording.seen if READER_PASSWORD in text]
+
+
+def test_a_rebuild_takes_the_extra_rights_and_settings_off_an_existing_role(
+    seeded: Settings, taxonomy: Taxonomy, dataset: Dataset
+) -> None:
+    with psycopg.connect(seeded.postgres_dsn, autocommit=True) as connection:
+        connection.execute(
+            "create role lab_grown login createrole createdb bypassrls password 'old-password'"
+        )
+        connection.execute("alter role lab_grown set statement_timeout = '1s'")
+        connection.execute("alter role lab_grown set search_path = pg_catalog")
+    try:
+        with psycopg.connect(seeded.postgres_dsn) as connection:
+            load.rebuild(connection, taxonomy, dataset, load.Reader("lab_grown", "new-password"))
+        with psycopg.connect(seeded.postgres_dsn) as connection:
+            row = connection.execute(
+                "select rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls,"
+                " rolcanlogin, rolconfig from pg_roles where rolname = 'lab_grown'"
+            ).fetchone()
+        assert row == (False, False, False, False, False, True, None)
+        with _as_reader(seeded, user="lab_grown", password="new-password") as reader:
+            assert reader.execute("select count(*) from lot").fetchone() == (600,)
+            assert reader.execute("show statement_timeout").fetchone() == ("0",)
+    finally:
+        with psycopg.connect(seeded.postgres_dsn) as connection:
+            load.rebuild(connection, taxonomy, dataset, _reader(seeded))
+        _drop_role(seeded, "lab_grown")
+
+
+def test_a_role_that_is_a_member_of_another_role_is_refused_and_nothing_changes(
+    seeded: Settings, taxonomy: Taxonomy, dataset: Dataset
+) -> None:
+    with psycopg.connect(seeded.postgres_dsn, autocommit=True) as connection:
+        connection.execute(
+            "create role lab_member login password 'old-password' in role pg_read_all_data"
+        )
+    try:
+        with psycopg.connect(seeded.postgres_dsn) as connection:
+            before = _counts(connection)
+        with psycopg.connect(seeded.postgres_dsn) as connection:
+            with pytest.raises(load.ReaderError) as caught:
+                load.rebuild(connection, taxonomy, dataset, load.Reader("lab_member", "new-pw"))
+        assert str(caught.value) == "the reader is a member of another role"
+        with psycopg.connect(seeded.postgres_dsn) as connection:
+            assert _counts(connection) == before
+            held = connection.execute(
+                "select count(*) from pg_auth_members m join pg_roles r on r.oid = m.member"
+                " where r.rolname = 'lab_member'"
+            ).fetchone()
+            assert held == (1,)
+            granted = connection.execute(
+                "select has_table_privilege('lab_member', 'lot', 'select')"
+            ).fetchone()
+            assert granted == (True,)  # through pg_read_all_data, as before the attempt
+        with _as_reader(seeded, user="lab_member", password="old-password") as old:
+            assert old.execute("select 1").fetchone() == (1,)
+        with pytest.raises(psycopg.OperationalError):
+            _as_reader(seeded, user="lab_member", password="new-pw")
+    finally:
+        _drop_role(seeded, "lab_member")

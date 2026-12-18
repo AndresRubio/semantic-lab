@@ -69,3 +69,39 @@ def test_a_dsn_without_a_user_or_a_password_is_refused_and_not_quoted(dsn: str) 
     assert "\n" not in message
     for text in ("only-a-secret", "lab_reader", "pa%zzword", "127.0.0.1", "not a dsn"):
         assert text not in message
+
+
+@pytest.mark.parametrize(
+    "name", ["pg_read_all_data", "pg_anything", "PG_Upper", "public", "PUBLIC", "none", "None"]
+)
+def test_a_reserved_name_is_refused_before_any_statement(name: str) -> None:
+    with pytest.raises(load.ReaderError, match="the reader's name is reserved"):
+        load.Reader(name, "a-password")
+    with pytest.raises(load.ReaderError, match="the reader's name is reserved"):
+        load.reader_of(f"postgresql://{name}:a-password@127.0.0.1:5441/lab")
+
+
+def test_a_name_that_only_starts_like_a_reserved_one_is_let_through() -> None:
+    assert load.Reader("lab_pg_reader", "x").name == "lab_pg_reader"
+    assert load.Reader("publicist", "x").name == "publicist"
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql://lab_reader:pa\udc80ss@127.0.0.1:5441/lab",
+        "postgresql://lab_\udc80reader:password@127.0.0.1:5441/lab",
+        "user=lab_reader password=\udc80",
+    ],
+)
+def test_a_dsn_that_holds_a_lone_surrogate_is_a_reader_error_not_a_traceback(dsn: str) -> None:
+    with pytest.raises(load.ReaderError, match="the reader DSN cannot be parsed") as caught:
+        load.reader_of(dsn)
+    assert caught.value.__cause__ is None
+
+
+@pytest.mark.parametrize("name, password", [("lab\udc80", "x"), ("lab_reader", "p\udc80")])
+def test_a_reader_that_cannot_be_encoded_is_refused(name: str, password: str) -> None:
+    with pytest.raises(load.ReaderError, match="cannot be encoded") as caught:
+        load.Reader(name, password)
+    assert caught.value.__cause__ is None

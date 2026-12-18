@@ -50,13 +50,13 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     try:
         connection = pg.connect(dsn)
     except pg.ConnectError as error:
-        err.write(f"postgres: {_blanked(str(error), secrets)}\n")
+        err.write(f"postgres: {redaction.blanked(str(error), secrets)}\n")
         return 1
     try:
         with connection:
             counts = load.rebuild(connection, taxonomy, dataset, reader)
     except load.ReaderError as error:
-        err.write(f"reader: {_blanked(str(error), secrets)}\n")
+        err.write(f"reader: {redaction.blanked(str(error), secrets)}\n")
         return 1
     except psycopg.Error as error:
         err.write(f"postgres: {redaction.detail(error, secrets)}\n")
@@ -64,13 +64,6 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     for table in load.TABLES:
         out.write(f"{table}  {counts[table]}\n")
     return 0
-
-
-def _blanked(text: str, secrets: Sequence[str]) -> str:
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, redaction.HIDDEN)
-    return text
 
 
 if __name__ == "__main__":

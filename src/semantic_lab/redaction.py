@@ -13,6 +13,11 @@ def detail(error: Exception, secrets: Iterable[str] = ()) -> str:
     lines = str(error).splitlines()
     name = type(error).__name__
     text = f"{name}: {lines[0]}" if lines and lines[0] else name
+    return blanked(text, secrets)
+
+
+def blanked(text: str, secrets: Iterable[str]) -> str:
+    """The text with every non-empty secret in it replaced."""
     for secret in secrets:
         if secret:
             text = text.replace(secret, HIDDEN)

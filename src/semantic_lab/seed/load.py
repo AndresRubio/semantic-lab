@@ -24,16 +24,38 @@ TABLES: tuple[str, ...] = CONCEPT_TABLES + tuple(table for table, _ in DATA_TABL
 PASSWORD_ALGORITHM = b"scram-sha-256"
 
 
-@dataclass(frozen=True)
-class Reader:
-    """The read-only role the agent's SQL tool connects as."""
+# Postgres refuses these names for a role, and a failing `create role` would put its statement,
+# with the verifier, in the server's log. The check folds case, which is stricter than the server.
+RESERVED_NAMES = ("public", "none")
+RESERVED_PREFIX = "pg_"
 
-    name: str
-    password: str = field(repr=False)
+ATTRIBUTES = "nosuperuser nocreatedb nocreaterole noreplication nobypassrls"
 
 
 class ReaderError(Exception):
     """Why the reader role cannot be used, as one line with no password in it."""
+
+
+@dataclass(frozen=True)
+class Reader:
+    """The read-only role the agent's SQL tool connects as.
+
+    A reader that Postgres would refuse by name, or that cannot be sent to it as UTF-8, raises
+    `ReaderError` when it is made, so no statement runs for it.
+    """
+
+    name: str
+    password: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        folded = self.name.casefold()
+        if folded in RESERVED_NAMES or folded.startswith(RESERVED_PREFIX):
+            raise ReaderError("the reader's name is reserved")
+        try:
+            self.name.encode()
+            self.password.encode()
+        except UnicodeEncodeError:
+            raise ReaderError("the reader's name or password cannot be encoded") from None
 
 
 def reader_of(dsn: str) -> Reader:
@@ -44,7 +66,7 @@ def reader_of(dsn: str) -> Reader:
     """
     try:
         parts = conninfo_to_dict(dsn)
-    except psycopg.ProgrammingError:
+    except (psycopg.ProgrammingError, UnicodeEncodeError):
         raise ReaderError("the reader DSN cannot be parsed") from None
     name, password = parts.get("user"), parts.get("password")
     if not name:
@@ -80,29 +102,41 @@ def _admit(cursor: psycopg.Cursor[Any], reader: Reader) -> None:
     password goes in as a SCRAM verifier made on the client: `create role` is a utility
     statement that takes no parameters, so a clear password would sit in the statement text and
     in the server's log when the statement fails. `pg_read_all_data` would be shorter, but it
-    reads `pg_authid`.
+    reads `pg_authid`. A role that exists already keeps no right it was given by attribute or by
+    setting: both statements spell the attributes out and `reset all` clears the role's own
+    settings. A membership was granted by someone else, so the rebuild refuses it instead of
+    revoking it.
     """
     row = cursor.execute(
         "select current_user = %(name)s, "
         "coalesce((select rolsuper from pg_roles where rolname = %(name)s), false), "
-        "exists (select 1 from pg_roles where rolname = %(name)s)",
+        "exists (select 1 from pg_roles where rolname = %(name)s), "
+        "exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.member "
+        "where r.rolname = %(name)s)",
         {"name": reader.name},
     ).fetchone()
-    assert row is not None
-    own, superuser, exists = row
+    if row is None:
+        raise ReaderError("the server did not say whether the reader exists")
+    own, superuser, exists, member = row
     if own:
         raise ReaderError("the reader is the user that rebuilds the tables")
     if superuser:
         raise ReaderError("the reader is a superuser")
+    if member:
+        raise ReaderError("the reader is a member of another role")
     verifier = cursor.connection.pgconn.encrypt_password(
         reader.password.encode(), reader.name.encode(), PASSWORD_ALGORITHM
     ).decode()
-    statement = "alter role {} login password {}" if exists else "create role {} login password {}"
-    cursor.execute(sql.SQL(statement).format(sql.Identifier(reader.name), sql.Literal(verifier)))
+    name = sql.Identifier(reader.name)
+    login = sql.SQL(f"login {ATTRIBUTES} password {{}}").format(sql.Literal(verifier))
+    if exists:
+        cursor.execute(sql.SQL("alter role {} {}").format(name, login))
+        cursor.execute(sql.SQL("alter role {} reset all").format(name))
+    else:
+        cursor.execute(sql.SQL("create role {} {}").format(name, login))
     cursor.execute(
         sql.SQL("grant select on {} to {}").format(
-            sql.SQL(", ").join(sql.Identifier(table) for table in TABLES),
-            sql.Identifier(reader.name),
+            sql.SQL(", ").join(sql.Identifier(table) for table in TABLES), name
         )
     )
 
