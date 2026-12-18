@@ -3,6 +3,7 @@ from pathlib import Path
 
 from semantic_lab.domain.semantic import SemanticModel
 from semantic_lab.evals import questions
+from semantic_lab.graph import query
 
 DIRECTORY = Path(__file__).resolve().parent.parent.parent / "questions"
 MAX_ROWS = 200
@@ -45,6 +46,12 @@ def test_there_are_eighteen_dev_and_nine_heldout_questions_or_more() -> None:
 def test_every_path_question_has_a_cypher_and_no_other_kind_has_one_yet() -> None:
     for question in dev() + heldout():
         assert (question.cypher is not None) == (question.kind == "path"), question.id
+
+
+def test_every_reference_cypher_passes_the_refusal_of_graph_query() -> None:
+    for question in dev() + heldout():
+        if question.cypher is not None:
+            assert query.refusal(question.cypher) is None, question.id
 
 
 def test_the_expected_files_are_valid_json_with_a_rows_list() -> None:

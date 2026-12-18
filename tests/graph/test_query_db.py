@@ -13,8 +13,8 @@ pytestmark = pytest.mark.db
 
 
 @pytest.fixture(scope="module")
-def driver(stack) -> Iterator[neo4j.Driver]:
-    opened = bolt.connect(stack.neo4j_uri, stack.neo4j_user, stack.neo4j_password)
+def driver(projected) -> Iterator[neo4j.Driver]:
+    opened = bolt.connect(projected.neo4j_uri, projected.neo4j_user, projected.neo4j_password)
     try:
         yield opened
     finally:
@@ -69,6 +69,109 @@ def test_a_query_that_never_ends_is_stopped_by_the_timeout(driver: neo4j.Driver)
         )
 
     assert time.monotonic() - started < 10
+
+
+def test_a_limit_stops_the_read_one_row_past_it(driver: neo4j.Driver) -> None:
+    started = time.monotonic()
+    result = query.read(
+        driver, "MATCH (a:Order), (b:Order) RETURN a.code, b.code", limit=200
+    )
+
+    assert len(result.rows) == 200
+    assert result.more is True
+    assert time.monotonic() - started < 5
+
+
+def test_a_result_inside_the_limit_is_whole_and_not_more(driver: neo4j.Driver) -> None:
+    result = query.read(
+        driver, "MATCH (l:Lot {code: 'L-0417'}) RETURN l.code", limit=200
+    )
+
+    assert result.rows == [["L-0417"]]
+    assert result.more is False
+
+
+def test_a_result_of_exactly_the_limit_is_not_more(driver: neo4j.Driver) -> None:
+    result = query.read(driver, "UNWIND range(1, 3) AS n RETURN n", limit=3)
+
+    assert result.rows == [[1], [2], [3]]
+    assert result.more is False
+
+
+def test_without_a_limit_every_row_comes_and_more_is_false(driver: neo4j.Driver) -> None:
+    result = query.read(driver, "UNWIND range(1, 500) AS n RETURN n")
+
+    assert len(result.rows) == 500
+    assert result.more is False
+
+
+def _raw(driver: neo4j.Driver, cypher: str) -> list[list[object]]:
+    """The text sent as it is in a read transaction, past the refusal of `query.read`."""
+    with driver.session() as session:
+        return session.execute_read(lambda tx: [record.values() for record in tx.run(cypher)])
+
+
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "CALL dbms.components() YIELD name RETURN name",
+        "\\u0043ALL dbms.components() YIELD name RETURN name",
+    ],
+)
+def test_a_read_transaction_runs_a_procedure_so_the_refusal_is_the_only_gate(
+    driver: neo4j.Driver, cypher: str
+) -> None:
+    assert _raw(driver, cypher)
+    with pytest.raises(query.QueryError):
+        query.read(driver, cypher)
+
+
+def test_a_read_transaction_loads_a_file_so_the_refusal_is_the_only_gate(
+    driver: neo4j.Driver,
+) -> None:
+    cypher = "LOAD CSV FROM 'http://127.0.0.1:1/x.csv' AS r RETURN r"
+
+    with pytest.raises(Neo4jError) as raw:
+        _raw(driver, cypher)
+    with pytest.raises(query.QueryError, match="LOAD CSV is not allowed"):
+        query.read(driver, cypher)
+
+    assert raw.value.code == "Neo.ClientError.Statement.ExternalResourceFailed"
+
+
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "WITH 1 AS x LIMIT 1CALL dbms.components()",
+        "UNWIND [1] AS x1CALL dbms.components()",
+        "WITH 1 AS x LIMIT 1LOAD CSV FROM 'http://127.0.0.1:1/x.csv' AS r RETURN r",
+        "\\U00000043ALL dbms.components()",
+    ],
+)
+def test_a_text_the_refusal_passes_with_call_glued_to_a_word_is_a_syntax_error(
+    driver: neo4j.Driver, cypher: str
+) -> None:
+    """`refusal` lets these through because `call` or `load` is no word in them, and the server
+    reads no keyword in them either."""
+    assert query.refusal(cypher) is None
+    with pytest.raises(Neo4jError) as raw:
+        _raw(driver, cypher)
+
+    assert raw.value.code == "Neo.ClientError.Statement.SyntaxError"
+
+
+def test_every_error_text_is_one_line(driver: neo4j.Driver) -> None:
+    texts = [
+        "RETURN point({x: 1, y: 2}) AS `a\nb`",
+        "RETURN 1 AS\n\nx\nMATCH",
+        "MATCH (n)\nRETURN nope.x",
+        "CREATE (:Probe)\nRETURN 1",
+    ]
+    for cypher in texts:
+        with pytest.raises(query.QueryError) as raised:
+            query.read(driver, cypher)
+
+        assert len(str(raised.value).splitlines()) == 1, cypher
 
 
 PROBE_USER = "probe_user"

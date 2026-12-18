@@ -1,5 +1,6 @@
 """Cypher in a read transaction, with a timeout. The caller opens and closes the driver."""
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -10,6 +11,14 @@ from neo4j.time import Date
 
 READ_TIMEOUT_SECONDS = 30.0
 
+# A read transaction does not stop a procedure call or a file load: `CALL dbms.listConfig()` and
+# `LOAD CSV FROM 'http://...'` both run in one. Neo4j also decodes `\uXXXX` before it parses, so
+# `\u0043ALL` is `CALL`. The check is blunt on purpose: it does not tell a string or a comment
+# from code, so it refuses `'call'` and `CALL { ... }` too.
+_CALL = re.compile(r"\bcall\b", re.IGNORECASE)
+_LOAD = re.compile(r"\bload\b", re.IGNORECASE)
+_ESCAPE = "\\u"
+
 
 class QueryError(Exception):
     """A query the server refused or stopped, or a value a row cannot hold, as one line."""
@@ -19,6 +28,18 @@ class QueryError(Exception):
 class Result:
     columns: tuple[str, ...]
     rows: list[list[object]]
+    more: bool = False  # a limit was given and the query had a row past it
+
+
+def refusal(cypher: str) -> str | None:
+    """Why `read` will not send this text, or None when it will."""
+    if _ESCAPE in cypher:
+        return "refused: a \\u escape is not allowed"
+    if _CALL.search(cypher):
+        return "refused: CALL is not allowed"
+    if _LOAD.search(cypher):
+        return "refused: LOAD CSV is not allowed"
+    return None
 
 
 def read(
@@ -26,8 +47,13 @@ def read(
     cypher: str,
     parameters: Mapping[str, object] | None = None,
     timeout: float = READ_TIMEOUT_SECONDS,
+    limit: int | None = None,
 ) -> Result:
     """Run `cypher` in one read transaction that the server stops after `timeout` seconds.
+
+    A text that `refusal` gives a reason for raises `QueryError` with it, before a session opens.
+    With a `limit` the read keeps at most that many rows and stops at the first one past it,
+    which sets `more`: the server is not asked for the rest.
 
     The timeout must sit on the work function: `Session.run` takes no timeout, and a `timeout`
     keyword there becomes a query parameter.
@@ -37,18 +63,31 @@ def read(
     is the driver's own and can hold a credential, so a caller redacts it with `bolt.detail`.
     """
 
+    reason = refusal(cypher)
+    if reason is not None:
+        raise QueryError(reason)
+    if limit is not None and limit < 0:
+        raise ValueError("limit must be 0 or more")
+
     @neo4j.unit_of_work(timeout=timeout)
     def work(tx: neo4j.ManagedTransaction) -> Result:
         result = tx.run(cypher, dict(parameters or {}))
         columns = tuple(result.keys())
-        rows = [
-            [
-                _plain(name, value)
-                for name, value in zip(columns, record.values(), strict=True)
-            ]
-            for record in result
-        ]
-        return Result(columns, rows)
+        rows: list[list[object]] = []
+        more = False
+        for record in result:
+            if limit is not None and len(rows) == limit:
+                more = True
+                break
+            rows.append(
+                [
+                    _plain(name, value)
+                    for name, value in zip(columns, record.values(), strict=True)
+                ]
+            )
+        if more:
+            result.consume()
+        return Result(columns, rows, more)
 
     try:
         with driver.session() as session:
@@ -70,6 +109,6 @@ def _plain(name: str, value: object) -> object:
         return [_plain(name, item) for item in value]
     if isinstance(value, dict):
         return {key: _plain(name, item) for key, item in value.items()}
-    raise QueryError(
-        f"column {name} holds a {type(value).__name__}: return its properties"
-    )
+    # A column name is the caller's text, so a line break in it must not split the error.
+    shown = " ".join(name.splitlines())
+    raise QueryError(f"column {shown} holds a {type(value).__name__}: return its properties")
