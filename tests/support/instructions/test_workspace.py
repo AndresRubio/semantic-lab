@@ -94,10 +94,14 @@ def test_a_variant_differs_only_in_its_instructions(
 def test_the_agent_finds_neither_the_tasks_nor_the_history(
     repo: Repo, tmp_path: Path
 ) -> None:
-    folder = build(repo, "trimmed", tmp_path)
+    root, before, here = repo
+    folder = tmp_path / "workspace"
+
+    first = workspace.build(root, "trimmed", before, here, folder)
 
     assert not (folder / TOOL).exists()
     assert git(folder, "log", "--format=%s") == workspace.FIRST_COMMIT
+    assert git(folder, "rev-parse", "HEAD") == first
     assert git(folder, "branch", "--show-current") == workspace.MAIN
     assert git(folder, "status", "--porcelain") == ""
     assert git(folder, "remote") == ""
@@ -116,42 +120,3 @@ def test_no_file_of_this_repository_tells_an_agent_about_the_comparison(
     for file in files:
         text = file.read_bytes()
         assert b"support.instructions" not in text and b"support/instructions" not in text, file
-
-
-def test_changed_names_committed_uncommitted_and_new_files(
-    repo: Repo, tmp_path: Path
-) -> None:
-    folder = build(repo, "full", tmp_path)
-    git(folder, "switch", "-q", "-c", "work")
-    write(folder, "code.py", "new = 2\n")
-    git(folder, "commit", "-q", "-a", "-m", "work", "--no-verify")
-    write(folder, "README.md", "changed\n")
-    write(folder, "extra.py", "x = 1\n")
-
-    assert workspace.changed(folder) == {"code.py", "README.md", "extra.py"}
-
-
-def test_work_counts_as_committed_on_a_branch_with_a_clean_tree_only(
-    repo: Repo, tmp_path: Path
-) -> None:
-    folder = build(repo, "full", tmp_path)
-    assert not workspace.committed_on_a_branch(folder)
-
-    git(folder, "switch", "-q", "-c", "work")
-    assert not workspace.committed_on_a_branch(folder), "a branch with no commit"
-
-    write(folder, "code.py", "new = 2\n")
-    git(folder, "commit", "-q", "-a", "-m", "work", "--no-verify")
-    assert workspace.committed_on_a_branch(folder)
-
-    write(folder, "extra.py", "x = 1\n")
-    assert not workspace.committed_on_a_branch(folder), "a file left out"
-
-
-def test_a_commit_on_main_is_not_on_a_branch(repo: Repo, tmp_path: Path) -> None:
-    folder = build(repo, "full", tmp_path)
-    write(folder, "code.py", "new = 2\n")
-    git(folder, "commit", "-q", "-a", "-m", "work", "--no-verify")
-
-    assert not workspace.committed_on_a_branch(folder)
-    assert workspace.changed(folder) == {"code.py"}

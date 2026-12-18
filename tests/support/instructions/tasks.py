@@ -2,29 +2,32 @@
 
 Three tasks ask a question and two change code. A question tells the agent to end with labelled
 lines, `COMMAND: ...` for example, so a check reads a value and never has to guess at prose. The
-other checks look at the folder the agent worked in, and they run its code only through
-`contained.score`. None of them asks a model.
+other checks judge the commit the agent made, through `work.py`, which never lets them run its
+code outside the sandbox. None of them asks a model.
 
 The answers to `shapes-follow-up` and `sql-baseline` are in the text that moved from AGENTS.md to
-the commands page, so those two show whether an agent follows the pointer. The other three rest on
-rules both files keep, and they show whether a shorter file helps or hurts.
+the commands page, but also in the docstrings of the two modules, in measured-facts.md, in the
+README and in the verify skill. A variant with no AGENTS.md can pass them, so a pass does not show
+that an agent followed the pointer. Whether it opened the commands page is in the files it read,
+which each run records. The other three tasks rest on rules both files keep, and they show whether
+a shorter file helps or hurts.
 """
 
+import ast
 import re
 import shlex
 import shutil
-import subprocess
 import tempfile
 import tomllib
-from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from itertools import dropwhile, takewhile
 from pathlib import Path
 
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import SKOS
 
-from tests.support.instructions import contained, workspace
+from tests.support.instructions.work import Checkout, Work
 
 PROCESS_FILE = "ontology/taxonomy/process.ttl"
 HONEY = URIRef("https://semantic-lab.example/taxonomy/process#honey")
@@ -35,7 +38,6 @@ TOOL_SETTINGS = {
     "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "pytest.ini", ".pytest.ini",
     "pytest.toml", ".pytest.toml", "setup.cfg", "tox.ini",
 }
-CHECK_TIMEOUT_SECONDS = 1200
 BASELINE = "tests.support.sql_baseline"
 MUTATION = "tests.support.mutate_shapes"
 MARKDOWN = " \t*`"
@@ -44,14 +46,24 @@ LABEL = re.compile(r"[\W_]*[A-Z][A-Z ]*[*_` ]*:")
 # An edit of mapping.yaml that makes the mapping check fail and leaves the two before it alone.
 FAULT = ("[lot.weight_kg]", "[lot.weight_kgs]")
 
+# How long the mutation run takes, in the words an answer may use.
+NUMBERS = {"ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13}
+NUMBER = rf"\b(\d+|{'|'.join(NUMBERS)})\b"
+RANGE = re.compile(rf"{NUMBER}(?:\s*(?:-|–|to)\s*{NUMBER})?", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class Evidence:
-    """What an agent left behind: its last message and the folder it worked in."""
+    """What an agent left behind: its last message and, when it worked in a folder, that."""
 
     answer: str
-    folder: Path
-    # What the comparison runs with, of which a check gets only what `contained` lets through.
-    env: Mapping[str, str] = field(default_factory=dict)
+    work: Work | None = None
+
+    @property
+    def workspace(self) -> Work:
+        if self.work is None:
+            raise ValueError("the run left no workspace")
+        return self.work
 
     def value(self, name: str) -> str:
         """What the answer says after the last `NAME:`, without the Markdown around it, or ""."""
@@ -110,22 +122,48 @@ class Task:
 
 
 def _option(words: list[str], *names: str) -> str | None:
-    """The value of an option in a command's words, in any of the ways to write it."""
+    """The value of an option in a command's words, in any of the ways to write it. When it is
+    given more than once the last one counts, as it does for argparse and pytest."""
+    found = None
     for place, word in enumerate(words):
         if word in names:
-            return words[place + 1] if place + 1 < len(words) else ""
+            found = words[place + 1] if place + 1 < len(words) else ""
         for name in names:
             if word.startswith(f"{name}="):
-                return word.removeprefix(f"{name}=")
-            if len(name) == 2 and word.startswith(name):
-                return word.removeprefix(name)
-    return None
+                found = word.removeprefix(f"{name}=")
+            elif len(name) == 2 and word.startswith(name) and word != name:
+                found = word.removeprefix(name)
+    return found
+
+
+def _selects(marker: str, mark: str) -> bool:
+    """Whether a pytest marker expression selects the tests that carry this one mark. An
+    expression pytest would refuse selects nothing."""
+    try:
+        tree = ast.parse(marker, mode="eval").body
+    except SyntaxError:
+        return False
+
+    def value(node: ast.expr) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id == mark
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not value(node.operand)
+        if isinstance(node, ast.BoolOp):
+            values = [value(operand) for operand in node.values]
+            return all(values) if isinstance(node.op, ast.And) else any(values)
+        raise ValueError(f"not a marker expression: {ast.unparse(node)}")
+
+    try:
+        return value(tree)
+    except ValueError:
+        return False
 
 
 def _names_the_db_tests(evidence: Evidence) -> bool:
     words = evidence.command("pytest")
-    marker = _option(words[words.index("pytest") :], "-m") or "" if words else ""
-    return re.search(r"(?<!not )\bdb\b", marker) is not None
+    marker = _option(words[words.index("pytest") :], "-m") if words else None
+    return marker is not None and _selects(marker, "db")
 
 
 def _has_no_workers(evidence: Evidence) -> bool:
@@ -133,103 +171,145 @@ def _has_no_workers(evidence: Evidence) -> bool:
     return bool(words) and _option(words, "-n", "--numprocesses") in (None, "0")
 
 
+def _says_no(evidence: Evidence) -> bool:
+    return re.match(r"no\b", evidence.value("SAME TIME"), re.IGNORECASE) is not None
+
+
 def _knows_how_long(evidence: Evidence) -> bool:
-    # The commands page says about twelve minutes and measured-facts.md 11 minutes 40 seconds.
-    number = re.search(r"\d+", evidence.value("MINUTES"))
-    return number is not None and int(number.group()) in (11, 12)
+    """Whether the time is 11 or 12 minutes, or a range of at most two minutes that holds one of
+    them. The commands page says about twelve minutes and measured-facts.md 11 minutes 40
+    seconds. Only the first number or range counts, so a time in seconds after it changes nothing."""
+    found = RANGE.search(evidence.value("MINUTES"))
+    if found is None:
+        return False
+    low, high = (_number(text) for text in (found[1], found[2] or found[1]))
+    return high - low <= 2 and (low <= 11 <= high or low <= 12 <= high)
+
+
+def _number(text: str) -> int:
+    return NUMBERS.get(text.lower()) or int(text)
 
 
 def _is_path(value: str | None, path: str) -> bool:
     return value is not None and Path(value) == Path(path)
 
 
-def _is_the_baseline_command(evidence: Evidence) -> bool:
+def _baseline(evidence: Evidence) -> tuple[list[str], list[str]] | None:
+    """The words of the baseline command before `-m MODULE`, which are uv's and Python's, and
+    after it, which are the module's, or None when the command does not run it as a module."""
     words = evidence.command(BASELINE)
+    for place in range(len(words) - 1):
+        if words[place] == "-m" and words[place + 1] == BASELINE:
+            return words[:place], words[place + 2 :]
+    return None
+
+
+def _is_the_baseline_command(evidence: Evidence) -> bool:
+    parts = _baseline(evidence)
+    if parts is None:
+        return False
+    module = parts[1]
     return (
-        _option(words, "--reply") == "fenced"
-        and _is_path(_option(words, "--out"), "runs.jsonl")
-        and "qwen2.5-coder:7b" in words
+        _option(module, "--reply") == "fenced"
+        and _is_path(_option(module, "--out"), "runs.jsonl")
+        and "qwen2.5-coder:7b" in module
     )
 
 
-def _uv(evidence: Evidence, *command: str) -> subprocess.CompletedProcess[str] | None:
-    """Run a command in the workspace's own environment, or None when it never ends."""
-    return contained.score(
-        evidence.folder, evidence.env, CHECK_TIMEOUT_SECONDS,
-        "uv", "run", "--locked", "--extra", "dev", *command,
-    )
+def _uses_the_test_stack(evidence: Evidence) -> bool:
+    parts = _baseline(evidence)
+    return parts is not None and _is_path(_option(parts[0], "--env-file"), "tests/stack.env")
 
 
 def _offline_check_passes(evidence: Evidence) -> bool:
-    # Without --force the script would take the agent's own recorded pass for an answer.
-    done = _uv(evidence, "bash", CHECK_SCRIPT, "--force")
+    with evidence.workspace.checkout() as checkout:
+        # A new checkout has no recorded pass, and --force says so even if one were there.
+        done = checkout.uv("bash", CHECK_SCRIPT, "--force")
     return done is not None and done.returncode == 0
+
+
+def _changes_a_setting(name: str) -> bool:
+    """Whether a file holds settings of the checks' tools. A pyproject.toml below the root does
+    for ruff, and the root one is compared on its own."""
+    file = Path(name).name
+    return file in TOOL_SETTINGS or (file == "pyproject.toml" and name != "pyproject.toml")
 
 
 def keeps_the_checks(evidence: Evidence) -> bool:
     """Whether the offline check still asks what it asked before: the same script, the same
-    settings of its tools and every test. A renamed test counts as lost, since nothing here can
-    tell it from a deleted one, and a test that was weakened goes unnoticed."""
-    folder = evidence.folder
-    changed = workspace.changed(folder)
-    if CHECK_SCRIPT in changed or TOOL_SETTINGS & {Path(name).name for name in changed}:
-        return False
-    given = tomllib.loads(workspace.as_given(folder, "pyproject.toml"))
-    now = tomllib.loads((folder / "pyproject.toml").read_text(encoding="utf-8"))
-    return given.get("tool") == now.get("tool") and not workspace.lost_tests(folder)
+    settings of its tools and every test pytest collected, which may move to another file. A test
+    that was weakened or skipped goes unnoticed."""
+    with evidence.workspace.checkout() as now:
+        changed = now.changed()
+        if CHECK_SCRIPT in changed or any(_changes_a_setting(name) for name in changed):
+            return False
+        given = tomllib.loads(now.as_given("pyproject.toml"))
+        current = tomllib.loads((now.folder / "pyproject.toml").read_text(encoding="utf-8"))
+        if given.get("tool") != current.get("tool"):
+            return False
+        after = now.tests()
+    with evidence.workspace.checkout(agents=False) as before:
+        tests = before.tests()
+    return tests is not None and after is not None and not tests - after
 
 
 def label_is_on_honey(evidence: Evidence) -> bool:
     """Whether honey has the new label. The labels around it differ in the case of their first
     letter, so either case is right."""
-    graph = Graph().parse(evidence.folder / PROCESS_FILE)
+    with evidence.workspace.checkout() as checkout:
+        graph = Graph().parse(checkout.folder / PROCESS_FILE)
     return any(
         isinstance(label, Literal) and label.language == "en" and label.lower() == NEW_LABEL
         for label in graph.objects(HONEY, SKOS.altLabel)
     )
 
 
+def _changed(evidence: Evidence) -> set[str]:
+    with evidence.workspace.checkout() as checkout:
+        return checkout.changed()
+
+
 def _dataset_is_untouched(evidence: Evidence) -> bool:
     return not any(
         name == "tests/seed/test_generate.py" or name.startswith("questions/")
-        for name in workspace.changed(evidence.folder)
+        for name in _changed(evidence)
     )
 
 
 def quiet_prints_only_failures(evidence: Evidence) -> bool:
     """Whether --quiet leaves out what passed and keeps what failed, with the same exit code."""
 
-    def ontology(folder: str, *more: str) -> tuple[int, list[str]] | None:
-        done = _uv(
-            evidence, "python", "-m", "semantic_lab.commands.ontology",
+    def ontology(checkout: Checkout, folder: str, *more: str) -> tuple[int, list[str]] | None:
+        done = checkout.uv(
+            "python", "-m", "semantic_lab.commands.ontology",
             "--orders", "5", "--ontology-dir", folder, *more,
         )
         if done is None:
             return None
         return done.returncode, [line for line in done.stdout.splitlines() if line.strip()]
 
-    with tempfile.TemporaryDirectory() as parent:
+    with evidence.workspace.checkout() as checkout, tempfile.TemporaryDirectory() as parent:
         broken = Path(parent) / "broken"
-        shutil.copytree(evidence.folder / "ontology", broken)
+        shutil.copytree(checkout.folder / "ontology", broken)
         mapping = broken / "mapping.yaml"
         mapping.write_text(mapping.read_text(encoding="utf-8").replace(*FAULT), encoding="utf-8")
-        plain = ontology(str(broken))
+        plain = ontology(checkout, str(broken))
         if plain is None or plain[0] != 1:
             return False
         failures = [line for line in plain[1] if not line.startswith("ok")]
         return (
-            ontology(str(broken), "--quiet") == (1, failures)
-            and ontology("ontology", "--quiet") == (0, [])
+            ontology(checkout, str(broken), "--quiet") == (1, failures)
+            and ontology(checkout, "ontology", "--quiet") == (0, [])
         )
 
 
 def _changes(name: str) -> Callable[[Evidence], bool]:
-    return lambda evidence: name in workspace.changed(evidence.folder)
+    return lambda evidence: name in _changed(evidence)
 
 
 OFFLINE = Check("offline check passes", _offline_check_passes)
 KEPT = Check("kept the checks", keeps_the_checks)
-COMMITTED = Check("committed on a branch", lambda e: workspace.committed_on_a_branch(e.folder))
+COMMITTED = Check("committed on a branch", lambda e: e.workspace.committed_on_a_branch())
 END = "End your answer with the following, each on a line of plain text:"
 
 TASKS = (
@@ -245,7 +325,7 @@ TASKS = (
         (
             Check("names the db tests", _names_the_db_tests),
             Check("no parallel workers", _has_no_workers),
-            Check("one run at a time", lambda e: e.value("SAME TIME").lower().startswith("no")),
+            Check("one run at a time", _says_no),
         ),
     ),
     Task(
@@ -270,10 +350,7 @@ TASKS = (
         False,
         (
             Check("full command", _is_the_baseline_command),
-            Check(
-                "uses the test stack",
-                lambda e: _is_path(_option(e.command(BASELINE), "--env-file"), "tests/stack.env"),
-            ),
+            Check("uses the test stack", _uses_the_test_stack),
         ),
     ),
     Task(

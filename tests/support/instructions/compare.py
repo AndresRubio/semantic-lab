@@ -10,7 +10,8 @@ folder under the temporary directory, with this repository's instructions and no
 person's own: no settings, plugins, memory or MCP servers of theirs, except the rules that keep
 files from Claude. The agent may read and edit that folder and run any command in
 a sandbox. `contained.py` says what its commands and the checks of its work can
-reach. It needs macOS, for the sandbox of those checks.
+reach, and `work.py` how the checks judge the commit it made. It needs macOS, for the sandbox of
+those checks.
 
 The variants take turns, so a slow hour or a change in the service falls on all of them. A run that
 reaches its own limit of money or time has failed. One the service cut short, at a usage limit for
@@ -39,7 +40,8 @@ from semantic_lab import redaction
 from tests.support.instructions import contained, transcript, workspace
 from tests.support.instructions.tasks import TASKS, Check, Evidence, Task
 from tests.support.instructions.transcript import Transcript
-from tests.support.instructions.workspace import VARIANTS, Variant
+from tests.support.instructions.work import Prepare, Work
+from tests.support.instructions.workspace import COMMANDS_PAGE, VARIANTS, Variant
 from tests.support.paths import ROOT
 
 Outcome = Literal["passed", "failed", "agent_error"]
@@ -86,6 +88,7 @@ class Run:
     missed: tuple[str, ...]
     answer: str
     commands: tuple[str, ...]
+    reads: tuple[str, ...]
     # What the agent took, and what the run took with the setup and the checks.
     seconds: float
     total_seconds: float
@@ -107,6 +110,8 @@ def read_run(text: str) -> Run:
             "setup": Setup(**values["setup"]),
             "missed": tuple(values["missed"]),
             "commands": tuple(values["commands"]),
+            # Files written before the reads were recorded have none.
+            "reads": tuple(values.get("reads", ())),
         }
     )
 
@@ -142,16 +147,14 @@ def _rotated(variants: Sequence[Variant], by: int) -> list[Variant]:
     return [*variants[start:], *variants[:start]]
 
 
-def judge(
-    task: Task, said: Transcript, folder: Path, env: Mapping[str, str]
-) -> tuple[Outcome, tuple[str, ...]]:
+def judge(task: Task, said: Transcript, work: Work | None) -> tuple[Outcome, tuple[str, ...]]:
     """The outcome and the checks that did not pass. A run the service cut short says nothing
     about the instructions, so it is not judged."""
     if said.error is not None:
         return "agent_error", ()
     if said.lost is not None:
         return "failed", (UNFINISHED,)
-    evidence = Evidence(said.answer, folder, env)
+    evidence = Evidence(said.answer, work)
     missed = tuple(name for check in task.checks if (name := _missed(check, evidence)))
     return ("failed" if missed else "passed"), missed
 
@@ -165,13 +168,14 @@ def _missed(check: Check, evidence: Evidence) -> str | None:
         return f"{check.name} ({redaction.detail(error)})"
 
 
-def judged(said: Transcript, task: Task, folder: Path, env: Mapping[str, str]) -> Judged:
-    return said, *judge(task, said, folder, env)
+def judged(said: Transcript, task: Task, work: Work | None) -> Judged:
+    return said, *judge(task, said, work)
 
 
-def agent_env(env: Mapping[str, str]) -> dict[str, str]:
+def agent_env(env: Mapping[str, str], cache: Path) -> dict[str, str]:
     return {
         **contained.environment(env),
+        "UV_CACHE_DIR": str(cache),
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
         "DISABLE_AUTOUPDATER": "1",
         # scripts/check.sh takes about a minute and a half, and the default limit is two.
@@ -180,25 +184,28 @@ def agent_env(env: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def ask(prompt: str, folder: Path, setup: Setup, env: Mapping[str, str]) -> Transcript:
-    """One headless session in the folder."""
+def ask(
+    prompt: str, folder: Path, cache: Path, setup: Setup, env: Mapping[str, str]
+) -> Transcript:
+    """One headless session in the folder, with `cache` as its uv cache."""
     command = [
         "claude", "-p", prompt, "--model", setup.model, "--effort", setup.effort,
-        "--settings", contained.claude_settings(folder, env), "--setting-sources", "project",
+        "--settings", contained.claude_settings(folder, cache, env),
+        "--setting-sources", "project",
         "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
         "--permission-mode", "dontAsk", "--tools", TOOLS,
         "--max-budget-usd", str(MAX_USD_A_RUN), "--output-format", "stream-json", "--verbose",
         "--allowedTools", *ALLOWED,
     ]
     try:
-        done = contained.run(command, folder, agent_env(env), AGENT_TIMEOUT_SECONDS)
+        done = contained.run(command, folder, agent_env(env, cache), AGENT_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         # What it spent is unknown, so it counts as the most it could.
         lost = f"over {AGENT_TIMEOUT_SECONDS} seconds"
         return transcript.unfinished(
             lost=lost, usd=MAX_USD_A_RUN, seconds=AGENT_TIMEOUT_SECONDS
         )
-    return same_cli(transcript.parse(done.stdout), setup)
+    return same_cli(transcript.parse(done.stdout, unknown_cost=MAX_USD_A_RUN), setup)
 
 
 def same_cli(said: Transcript, setup: Setup) -> Transcript:
@@ -208,6 +215,24 @@ def same_cli(said: Transcript, setup: Setup) -> Transcript:
     return replace(said, error=f"the CLI is now {said.cli}, and the comparison uses {setup.cli}")
 
 
+def given(repo: Path, variant: Variant, setup: Setup) -> Prepare:
+    """What writes the workspace of a variant and its environment. It runs before the agent
+    starts, and again for each check on a copy the agent never had, so it reads nothing the agent
+    wrote: the files come from `repo` and the packages from the owner's uv cache."""
+
+    def prepare(folder: Path, venv: Path) -> str:
+        first = workspace.build(repo, variant, setup.before, setup.here, folder)
+        env = {name: value for name, value in os.environ.items() if not name.startswith("UV_")}
+        subprocess.run(
+            ["uv", "sync", "--quiet", "--extra", "dev", "--locked"], cwd=folder, check=True,
+            # A clone of each file, so that writing to the environment leaves the cache alone.
+            env={**env, "UV_PROJECT_ENVIRONMENT": str(venv), "UV_LINK_MODE": "clone"},
+        )
+        return first
+
+    return prepare
+
+
 def attempt(variant: Variant, task: Task, setup: Setup, env: Mapping[str, str]) -> Judged:
     """Build a workspace, let the agent work in it, judge what it left and remove it."""
     with tempfile.TemporaryDirectory(
@@ -215,15 +240,14 @@ def attempt(variant: Variant, task: Task, setup: Setup, env: Mapping[str, str]) 
     ) as parent:
         # The folder's name is the same for every variant, since the agent can see it.
         folder = Path(parent).resolve() / "semantic-lab"
+        prepare = given(ROOT, variant, setup)
         try:
-            workspace.build(ROOT, variant, setup.before, setup.here, folder)
-            subprocess.run(
-                ["uv", "sync", "--quiet", "--extra", "dev", "--locked"], cwd=folder, check=True
-            )
+            first = prepare(folder, folder / ".venv")
         except (OSError, subprocess.CalledProcessError) as error:
             said = transcript.unfinished(error=f"no workspace: {redaction.detail(error)}")
-            return judged(said, task, folder, env)
-        return judged(ask(task.prompt, folder, setup, env), task, folder, env)
+            return judged(said, task, None)
+        said = ask(task.prompt, folder, Path(parent).resolve() / "uv-cache", setup, env)
+        return judged(said, task, Work(folder, first, prepare, env))
 
 
 def execute(
@@ -247,7 +271,7 @@ def execute(
         said, outcome, missed = attempt(variant, task)
         run = Run(
             setup=setup, variant=variant, task=task.id, repetition=repetition, outcome=outcome,
-            missed=missed, answer=said.answer, commands=said.commands,
+            missed=missed, answer=said.answer, commands=said.commands, reads=said.reads,
             seconds=round(said.seconds, 1), total_seconds=round(time.monotonic() - started, 1),
             turns=said.turns,
             cost_usd=said.cost_usd, first_prompt_tokens=said.first_prompt_tokens,
@@ -285,6 +309,11 @@ def summary(runs: Sequence[Run]) -> list[str]:
             text += f"  first prompt {median(sizes):.0f} tokens" if sizes else ""
         lines.append(text + (f"  {errors} agent error{'s'[: errors > 1]}" if errors else ""))
     lines.append("")
+    for variant in variants:
+        mine = [run for run in ended if run.variant == variant]
+        opened = sum(map(_opened_the_commands_page, mine))
+        lines.append(f"{variant}  commands page opened in {opened} of {len(mine)} runs")
+    lines.append("")
     for task in dict.fromkeys(run.task for run in runs):
         cells = []
         for variant in variants:
@@ -296,6 +325,14 @@ def summary(runs: Sequence[Run]) -> list[str]:
         lines += ["", "missed checks:"]
         lines += [f"{'  '.join(where)}  {count}" for where, count in missed.most_common()]
     return lines
+
+
+def _opened_the_commands_page(run: Run) -> bool:
+    """Whether the agent read the page, with a tool or a command. A command that only names it
+    counts too, so this is the most it can be."""
+    return any(path.endswith(COMMANDS_PAGE) for path in run.reads) or any(
+        "commands.md" in command for command in run.commands
+    )
 
 
 def _passed(runs: Iterable[Run]) -> int:
