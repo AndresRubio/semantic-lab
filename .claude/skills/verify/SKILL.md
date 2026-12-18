@@ -18,8 +18,8 @@ docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env d
 
 On 2026-12-15 the real run took about 80 seconds, and at temperature 0 `qwen2.5-coder:3b`
 wrote the same 24 queries as `questions/baseline/2026-12-09-fenced.jsonl`: `sql`, `outcome`,
-`rows` and `detail` were all equal, line by line. The tool now asks the 14 development
-questions, so a new file holds 42 lines and takes longer. That baseline file holds only the 8
+`rows` and `detail` were all equal, line by line. The tool now asks the 18 development
+questions, so a new file holds 54 lines and takes longer. That baseline file holds only the 8
 questions of its day, so match each line to the baseline's by question id and seed.
 
 ## A scripted model
@@ -39,7 +39,7 @@ server in front of the tool:
 
 ## Flows worth driving
 
-- The reference SQL of `questions/dev.toml` as the reply, in both reply forms. Each of the 14
+- The reference SQL of `questions/dev.toml` as the reply, in both reply forms. Each of the 18
   questions should come out right. It was last run by hand on 2026-12-15, when the file held 8
   questions and the result was 8 of 8. `tests/support/test_sql_baseline_db.py` holds the judging
   of every development question's reference SQL.

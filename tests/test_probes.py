@@ -146,6 +146,13 @@ def test_cube_with_no_cubes_reads_plural():
     assert check == probes.Check("cube", True, "0 cubes")
 
 
+def test_cube_counts_the_views_apart_from_the_cubes():
+    entries = [{"type": "cube"}, {"type": "cube"}, {"type": "view"}]
+    client, _ = _cube(httpx.Response(200), httpx.Response(200, json={"cubes": entries}))
+    check = probes.cube("http://cube", SECRET, client, NOW)
+    assert check == probes.Check("cube", True, "2 cubes, 1 view")
+
+
 def test_cube_sends_a_signed_token():
     client, seen = _cube(httpx.Response(200), httpx.Response(200, json={"cubes": []}))
     probes.cube("http://cube", SECRET, client, NOW)
@@ -176,7 +183,7 @@ def test_cube_meta_without_cubes():
 def test_cube_unreachable_keeps_the_secret_out():
     check = probes.cube("http://cube", SECRET, _client(_raise_connect_error), NOW)
     assert (check.service, check.ok) == ("cube", False)
-    assert check.detail.startswith("ConnectError")
+    assert check.detail.startswith("readyz: ConnectError")
     assert SECRET not in check.detail
 
 
@@ -187,7 +194,7 @@ def test_a_failure_blanks_the_secret_wherever_the_message_holds_it():
     check = probes.cube("http://cube", SECRET, _client(leaky), NOW)
     assert check.ok is False
     assert SECRET not in check.detail
-    assert check.detail.startswith("ConnectError: refused for ")
+    assert check.detail.startswith("readyz: ConnectError: refused for ")
 
 
 def test_a_failure_keeps_a_trailing_colon_in_the_message():
@@ -195,15 +202,15 @@ def test_a_failure_keeps_a_trailing_colon_in_the_message():
         raise httpx.ConnectError("refused:", request=request)
 
     check = probes.cube("http://cube", SECRET, _client(colon), NOW)
-    assert check.detail == "ConnectError: refused:"
+    assert check.detail == "readyz: ConnectError: refused:"
 
 
-def test_a_failure_with_an_empty_message_is_the_class_name_alone():
+def test_a_failure_with_an_empty_message_is_the_step_and_the_class_name():
     def silent(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("", request=request)
 
     check = probes.cube("http://cube", SECRET, _client(silent), NOW)
-    assert check.detail == "ConnectError"
+    assert check.detail == "readyz: ConnectError"
 
 
 def test_ollama_ok_names_the_model():

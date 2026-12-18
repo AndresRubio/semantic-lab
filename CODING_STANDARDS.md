@@ -17,7 +17,7 @@ The import directions that hold today, enforced by `tests/guards/test_layers.py`
 | `seed/` | `domain/` | The generator modules build the domain's records and are pure, so they read no file, no store and no taxonomy loader, and receive a `Taxonomy` as an argument. `load.py` is the one module that does I/O: it reads `schema.sql` and writes Postgres with `psycopg`. `requirements.py` checks a taxonomy against the tables the generator keys by concept (weights, ports, categories) before `generate` draws anything, so a taxonomy that does not fit fails with one `GenerationError` where it would otherwise raise a `KeyError` deep in a draw. |
 | `evals/` | `domain/` | It reads the question files, runs a reference query on a connection it is given and says whether an answer is the stored one. Today it imports nothing from `domain/`, and the rule keeps it from learning how the seed or a loader produced the rows. |
 | `graph/` | `domain/` | It turns the mapping into Cypher and reads the graph through a `neo4j` driver, and it reads the rows through a `psycopg` connection. A command opens both and passes them in, as `evals/` receives its connection, so the layer never learns an address or a credential. |
-| `semantic/` | nothing of ours | The Cube client is a boundary to one service and holds no domain knowledge. |
+| `semantic/` | `domain/` | `model.py` reads the Cube model files into the domain's `SemanticModel`, so `domain/semantic.py` can hold the model against the mapping and the ontology offline. `client.py` is a boundary to one service and holds no domain knowledge: it imports only `token.py` of ours, and a command opens its HTTP client and passes it in, as `evals/` receives its connection. |
 | `commands/` | any layer | A command is an entry point that wires layers together. |
 
 Nothing imports `commands/`, because the layers must not depend on an entry point. The same holds
@@ -31,10 +31,11 @@ Five modules sit at the top level beside the layer packages: `bolt.py`, `config.
 import `pg`, `bolt` or `probes`, and `tests/guards/test_layers.py` checks it. `pg.py` opens
 every Postgres connection and `bolt.py` opens every Neo4j driver, each with a connect timeout
 and an error line that holds no credential, so a command and a probe fail the same way.
-`probes.cube` asks Cube's metadata endpoint itself today. Unit 5
-adds the Cube client to `semantic/` and decides whether the probe goes through that client.
-`redaction.py` turns an exception into one line that holds no credential, and `pg.py`, `bolt.py`,
-`probes.py` and the commands share it.
+`probes.cube` goes through the Cube client in `semantic/client.py`, so the probe and the
+`questions` command ask Cube the same way. The probe builds a `Cube` whose clock gives the
+probe's time, asks `ready` and `meta`, and counts the cubes and the views that `/meta` lists.
+`redaction.py` turns an exception into one line that holds no credential, and `pg.py`,
+`bolt.py`, `probes.py` and the commands share it.
 
 The design settles no other direction. The unit that adds a package settles which packages it
 imports, writes that down here and adds a test for it.

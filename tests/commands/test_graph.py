@@ -13,6 +13,7 @@ from tests.support import envfile
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 FOLDER = ROOT / "ontology"
+CUBE_FOLDER = ROOT / "cube" / "model"
 PASSWORD = "hunter2-secret"
 EMPTY = Dataset(**{attribute: () for _, attribute in DATA_TABLES})
 
@@ -96,6 +97,59 @@ def test_a_mapping_with_a_bad_neo4j_target_exits_1_with_its_problem(tmp_path: Pa
     assert len(err.splitlines()) == 1
     assert "postgres:" not in err
     assert out == ""
+
+
+def refuse_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object) -> Any:
+        raise AssertionError("no connection may be opened")
+
+    monkeypatch.setattr(graph.pg, "connect", refuse)
+    monkeypatch.setattr(graph.bolt, "connect", refuse)
+
+
+def test_a_cube_model_the_reader_refuses_exits_1_before_any_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refuse_connections(monkeypatch)
+    code, out, err = run(down_env(), "--cube-dir", str(tmp_path / "nope"))
+    assert code == 1
+    assert err == "cube model: nope: is no folder\n"
+    assert out == ""
+
+
+def test_a_cube_member_the_mapping_does_not_list_exits_1_with_its_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = copy_folder(tmp_path)
+    mapping = folder / "mapping.yaml"
+    text = mapping.read_text(encoding="utf-8")
+    assert "cube: [cooperatives.code]" in text
+    mapping.write_text(text.replace("cube: [cooperatives.code]", "cube: none"), encoding="utf-8")
+    refuse_connections(monkeypatch)
+    code, out, err = run(down_env(), "--ontology-dir", str(folder))
+    assert code == 1
+    assert err == (
+        "mapping: cube member cooperatives.code carries "
+        "https://semantic-lab.example/ontology#Cooperative, and the entry of "
+        "https://semantic-lab.example/ontology#Cooperative does not list it\n"
+    )
+    assert out == ""
+
+
+def test_the_cube_folder_is_read_from_the_argument(monkeypatch: pytest.MonkeyPatch) -> None:
+    read: list[Path] = []
+    real = graph.load_model
+
+    def spy(directory: Path) -> Any:
+        read.append(directory)
+        return real(directory)
+
+    postgres_answers(monkeypatch)
+    monkeypatch.setattr(graph, "load_model", spy)
+    monkeypatch.setattr(graph.bolt, "connect", lambda *args, **kwargs: FakeDriver())
+    monkeypatch.setattr(graph.project, "rebuild", lambda *args: Expected({}, {}))
+    assert run(down_env(), "--cube-dir", str(CUBE_FOLDER))[0] == 0
+    assert read == [CUBE_FOLDER]
 
 
 def test_a_broken_ontology_exits_1_with_an_ontology_line(tmp_path: Path) -> None:

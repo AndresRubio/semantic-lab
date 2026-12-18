@@ -1,0 +1,38 @@
+cubes:
+  - name: order_lines
+    description: The lines of the sales orders, one product from one roast batch each.
+    sql_table: order_line
+    joins:
+      - name: orders
+        relationship: many_to_one
+        sql: "{CUBE}.order_code = {orders}.code"
+      - name: products
+        relationship: many_to_one
+        sql: "{CUBE}.product_code = {products}.code"
+    dimensions:
+      - name: id
+        description: The order line, as its order's code and its line number.
+        sql: "{CUBE}.order_code || '/' || {CUBE}.line_no"
+        type: string
+        primary_key: true
+        meta: {iri: "https://semantic-lab.example/ontology#OrderLine"}
+    measures:
+      - name: revenue
+        description: The sum of the order lines' amounts, in euros.
+        sql: amount
+        type: sum
+        meta: {iri: "https://semantic-lab.example/ontology#amount"}
+      - name: kg
+        description: The kilograms of roasted coffee the order lines sold.
+        sql: kg
+        type: sum
+        meta: {iri: "https://semantic-lab.example/ontology#kg"}
+      - name: bags
+        description: The bags the order lines sold.
+        sql: bags
+        type: sum
+        meta: {iri: "https://semantic-lab.example/ontology#bags"}
+      - name: count
+        description: The number of order lines.
+        type: count
+        meta: {iri: "https://semantic-lab.example/ontology#OrderLine"}

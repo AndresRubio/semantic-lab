@@ -51,6 +51,7 @@ class ClassEntry:
     key: tuple[str, ...]
     when: Condition | None
     neo4j: NodeTarget | RelationshipTarget | None  # None is the file's `none`
+    cube: tuple[str, ...]  # "cube.member" names in the file's order; empty is `none`
 
 
 @dataclass(frozen=True)
@@ -62,10 +63,17 @@ class Link:
 
 @dataclass(frozen=True)
 class PropertyEntry:
+    """No columns and no link is the file's `postgres: none`: no table stores the term."""
+
     iri: str
     columns: tuple[tuple[str, str], ...]  # (table, column); empty when `link` is set
     link: Link | None
     neo4j: RelationshipTarget | PropertyTarget | EndpointTarget | None  # None is `none`
+    cube: tuple[str, ...]  # "cube.member" names in the file's order; empty is `none`
+
+    def in_postgres(self) -> bool:
+        """Whether a column or a link stores the term."""
+        return bool(self.columns) or self.link is not None
 
 
 @dataclass(frozen=True)
@@ -87,6 +95,16 @@ class Mapping:
                     (prop.link.table, column) for column in (prop.link.source, prop.link.target)
                 )
         return frozenset(found)
+
+    def cube_members(self) -> dict[str, str]:
+        """Every Cube member the entries list, with the IRI of the entry that lists it. A member
+        listed under two terms keeps the first, classes before properties; `problems` refuses it."""
+        found: dict[str, str] = {}
+        entries: tuple[ClassEntry | PropertyEntry, ...] = (*self.classes, *self.properties)
+        for entry in entries:
+            for member in entry.cube:
+                found.setdefault(member, entry.iri)
+        return found
 
 
 def build_mapping(
@@ -128,6 +146,7 @@ def problems(
         *_hierarchy_problems(mapping, ontology),
         *_property_problems(mapping, ontology),
         *_coverage_problems(mapping, tables),
+        *_store_problems(mapping),
     ]
     return tuple(sorted(found))
 
@@ -315,4 +334,25 @@ def _coverage_problems(mapping: Mapping, tables: tuple[str, ...]) -> list[str]:
                     f"column {table}.{column} is mapped by {len(who)} properties: "
                     f"{', '.join(sorted(who))}"
                 )
+    return lines
+
+
+def _store_problems(mapping: Mapping) -> list[str]:
+    """A property no store holds, and a Cube member listed under more than one term. A class
+    always has a table, so only a property can lack every target."""
+    lines = [
+        f"property {prop.iri} has no target in any store"
+        for prop in mapping.properties
+        if not prop.in_postgres() and prop.neo4j is None and not prop.cube
+    ]
+    listers: dict[str, set[str]] = defaultdict(set)
+    entries: tuple[ClassEntry | PropertyEntry, ...] = (*mapping.classes, *mapping.properties)
+    for entry in entries:
+        for member in entry.cube:
+            listers[member].add(entry.iri)
+    for member, iris in sorted(listers.items()):
+        if len(iris) > 1:
+            lines.append(
+                f"cube member {member} is listed under {len(iris)} terms: {', '.join(sorted(iris))}"
+            )
     return lines

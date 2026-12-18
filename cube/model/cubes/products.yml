@@ -1,0 +1,25 @@
+cubes:
+  - name: products
+    description: The coffees Cumbre sells, single-lot products and blends.
+    sql_table: product
+    joins:
+      - name: product_flavours
+        relationship: one_to_many
+        sql: "{CUBE}.code = {product_flavours}.product_code"
+    dimensions:
+      - name: code
+        description: The product's code.
+        sql: code
+        type: string
+        primary_key: true
+        meta: {iri: "https://semantic-lab.example/ontology#Product"}
+      - name: name
+        description: The product's name.
+        sql: name
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#name"}
+    measures:
+      - name: count
+        description: The number of products.
+        type: count
+        meta: {iri: "https://semantic-lab.example/ontology#Product"}

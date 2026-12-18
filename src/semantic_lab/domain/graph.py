@@ -208,13 +208,19 @@ class _Plan:
         self._class_problems()
 
     def _used(self) -> list[tuple[PropertyEntry, Property]]:
-        """The properties with a target their kind can carry. The others are reported."""
+        """The properties with a Postgres target and a Neo4j target their kind can carry. The
+        others are reported."""
         found: list[tuple[PropertyEntry, Property]] = []
         for prop in self.mapping.properties:
             term = self.terms.get(prop.iri)
             if term is None or prop.neo4j is None:
                 continue
-            if isinstance(prop.neo4j, PropertyTarget) == (term.kind == "datatype"):
+            if not prop.in_postgres():
+                self.lines.append(
+                    f"property {prop.iri} has no Postgres target, so it cannot have "
+                    f"{_describe(prop.neo4j)} as its Neo4j target"
+                )
+            elif isinstance(prop.neo4j, PropertyTarget) == (term.kind == "datatype"):
                 found.append((prop, term))
             else:
                 self.lines.append(
@@ -249,11 +255,12 @@ class _Plan:
             )
 
     def _users_of(self, iri: str) -> set[str]:
-        """The properties with a target that start at a class or end at it."""
+        """The properties with a Neo4j target and a Postgres target that start at a class or end at
+        it. A property with the first and not the second is refused on its own line."""
         found: set[str] = set()
         for prop in self.mapping.properties:
             term = self.terms.get(prop.iri)
-            if term is None or prop.neo4j is None:
+            if term is None or prop.neo4j is None or not prop.in_postgres():
                 continue
             if term.domain == iri or (term.kind == "object" and term.range == iri):
                 found.add(prop.iri)

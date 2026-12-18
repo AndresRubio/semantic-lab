@@ -1,0 +1,29 @@
+cubes:
+  - name: process_groups
+    description: Each process with every process above it in the process taxonomy, itself included.
+    # A lot of process.yellow-honey joins a row for that grade and one for each process above
+    # it, process.honey among them, so a filter on honey takes every grade under it.
+    sql: >
+      select closure.descendant_key as process_key,
+             closure.ancestor_key as group_key,
+             above.label_en as group_name
+      from concept_closure closure
+      join concept above on above.key = closure.ancestor_key
+      where above.scheme = 'process'
+    dimensions:
+      - name: id
+        description: The process and the process above it together.
+        sql: "{CUBE}.process_key || '/' || {CUBE}.group_key"
+        type: string
+        primary_key: true
+        meta: {iri: "https://semantic-lab.example/ontology#process"}
+      - name: group_key
+        description: The key of the lot's process or a process above it, such as process.honey.
+        sql: group_key
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#process"}
+      - name: group
+        description: The English name of the lot's process or a process above it.
+        sql: group_name
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#process"}

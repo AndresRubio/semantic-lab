@@ -2,6 +2,8 @@
 # `tolerance` says how far a number in a column may be from the stored one and still be right:
 # half a cent for euros and half a gram for kilograms. A number in a column it leaves out, a
 # count, has to be equal.
+# `[question.cube]` is the reference query in Cube: `members` names the member that fills
+# each column, and `places` the decimals a number is rounded to, half up, before it is compared.
 
 [[question]]
 id = "metric-revenue-by-country-2025"
@@ -25,6 +27,15 @@ where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
 group by country.key, country.label_en
 """
 
+[question.cube]
+members = ["origin_sales.country", "origin_sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["origin_sales.revenue"]
+dimensions = ["origin_sales.country"]
+timeDimensions = [{ dimension = "origin_sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+
 [[question]]
 id = "metric-revenue-by-quarter-2025"
 kind = "metric"
@@ -41,6 +52,15 @@ join sales_order o on o.code = ol.order_code
 where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
 group by 1
 """
+
+[question.cube]
+members = ["sales.quarter", "sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["sales.revenue"]
+dimensions = ["sales.quarter"]
+timeDimensions = [{ dimension = "sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
 
 [[question]]
 id = "metric-top-customers-kg-2025"
@@ -62,6 +82,17 @@ order by sum(ol.kg) desc, c.name
 limit 5
 """
 
+[question.cube]
+members = ["sales.customer", "sales.kg"]
+places = { kg = 3 }
+
+[question.cube.query]
+measures = ["sales.kg"]
+dimensions = ["sales.customer_code", "sales.customer"]
+timeDimensions = [{ dimension = "sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+order = [["sales.kg", "desc"], ["sales.customer", "asc"]]
+limit = 5
+
 [[question]]
 id = "metric-orders-by-segment-2024"
 kind = "metric"
@@ -78,10 +109,18 @@ where o.ordered_on >= date '2024-01-01' and o.ordered_on < date '2025-01-01'
 group by c.segment
 """
 
+[question.cube]
+members = ["order_totals.segment", "order_totals.orders"]
+
+[question.cube.query]
+measures = ["order_totals.orders"]
+dimensions = ["order_totals.segment"]
+timeDimensions = [{ dimension = "order_totals.ordered_on", dateRange = ["2024-01-01", "2024-12-31"] }]
+
 [[question]]
 id = "metric-organic-lots-2025"
 kind = "metric"
-text = "How many of the lots harvested in 2025 were organic? A lot is organic when its cooperative holds an organic certification that covers the harvest date, both ends of the certification included. Give the number of lots."
+text = "How many of the lots harvested in 2025 were organic? A lot is organic when its cooperative holds an organic certification that covers the harvest date, both ends of the certification included. A certification with no end date has not ended. Give the number of lots."
 columns = ["lots"]
 key = ["lots"]
 ordered = false
@@ -98,6 +137,48 @@ where l.harvested_on >= date '2025-01-01' and l.harvested_on < date '2026-01-01'
       and (cc.valid_until is null or l.harvested_on <= cc.valid_until)
   )
 """
+
+[question.cube]
+members = ["lot_supply.lots"]
+
+[question.cube.query]
+measures = ["lot_supply.lots"]
+timeDimensions = [{ dimension = "lot_supply.harvested_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+filters = [{ member = "lot_supply.organic_at_harvest", operator = "equals", values = ["true"] }]
+
+[[question]]
+id = "metric-organic-revenue-2025"
+kind = "metric"
+text = "What was the revenue in 2025 attributed to lots that were organic at harvest? The year is the year of the order's date. Revenue is attributed to lots: each order line's amount is split over the lots of its roast batch by their shares. A lot is organic when its cooperative holds an organic certification that covers the harvest date, both ends of the certification included. A certification with no end date has not ended. Give the revenue in euros, rounded to the cent."
+columns = ["revenue"]
+key = ["revenue"]
+ordered = false
+tolerance = { revenue = 0.005 }
+sql = """
+select round(sum(ol.amount * rbl.share), 2) as revenue
+from order_line ol
+join sales_order o on o.code = ol.order_code
+join roast_batch_lot rbl on rbl.roast_batch_code = ol.roast_batch_code
+join lot l on l.code = rbl.lot_code
+where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
+  and exists (
+    select 1
+    from cooperative_certification cc
+    where cc.cooperative_code = l.cooperative_code
+      and cc.certification = 'organic'
+      and cc.valid_from <= l.harvested_on
+      and (cc.valid_until is null or l.harvested_on <= cc.valid_until)
+  )
+"""
+
+[question.cube]
+members = ["origin_sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["origin_sales.revenue"]
+timeDimensions = [{ dimension = "origin_sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+filters = [{ member = "origin_sales.organic_at_harvest", operator = "equals", values = ["true"] }]
 
 [[question]]
 id = "hierarchy-kg-fruity-2025"
@@ -119,6 +200,15 @@ where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
     where pf.product_code = ol.product_code and cc.ancestor_key = 'flavour.fruity'
   )
 """
+
+[question.cube]
+members = ["sales.kg"]
+places = { kg = 3 }
+
+[question.cube.query]
+measures = ["sales.kg"]
+timeDimensions = [{ dimension = "sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+filters = [{ member = "sales.flavour_key", operator = "equals", values = ["flavour.fruity"] }]
 
 [[question]]
 id = "hierarchy-revenue-by-continent-2025"
@@ -144,6 +234,15 @@ where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
 group by continent.key, continent.label_en
 """
 
+[question.cube]
+members = ["origin_sales.continent", "origin_sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["origin_sales.revenue"]
+dimensions = ["origin_sales.continent"]
+timeDimensions = [{ dimension = "origin_sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+
 [[question]]
 id = "hierarchy-margin-by-process-2025"
 kind = "hierarchy"
@@ -166,6 +265,43 @@ where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
   and grouped.key in ('process.washed', 'process.natural', 'process.honey')
 group by grouped.key, grouped.label_en
 """
+
+[question.cube]
+members = ["origin_sales.process", "origin_sales.margin"]
+places = { margin = 2 }
+
+[question.cube.query]
+measures = ["origin_sales.margin"]
+dimensions = ["origin_sales.process"]
+timeDimensions = [{ dimension = "origin_sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+filters = [{ member = "origin_sales.process_key", operator = "equals", values = ["process.washed", "process.natural", "process.honey"] }]
+
+[[question]]
+id = "hierarchy-lots-by-process-2025"
+kind = "hierarchy"
+text = "How many lots harvested in 2025 fall under each of the processes washed, natural and honey? A lot of a process under one of them counts for it, so the honey grades count for honey. Give the process by its English name and the number of lots."
+columns = ["process", "lots"]
+key = ["process"]
+ordered = false
+sql = """
+select grouped.label_en as process,
+       count(*) as lots
+from lot l
+join concept_closure cc on cc.descendant_key = l.process_key
+join concept grouped on grouped.key = cc.ancestor_key
+where l.harvested_on >= date '2025-01-01' and l.harvested_on < date '2026-01-01'
+  and grouped.key in ('process.washed', 'process.natural', 'process.honey')
+group by grouped.key, grouped.label_en
+"""
+
+[question.cube]
+members = ["lot_supply.process", "lot_supply.lots"]
+
+[question.cube.query]
+measures = ["lot_supply.lots"]
+dimensions = ["lot_supply.process"]
+timeDimensions = [{ dimension = "lot_supply.harvested_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+filters = [{ member = "lot_supply.process_key", operator = "equals", values = ["process.washed", "process.natural", "process.honey"] }]
 
 [[question]]
 id = "path-customers-of-lot-0417"
@@ -294,3 +430,69 @@ MATCH (:Lot {code: 'L-0417'})-[:SHIPPED_IN]->(:Shipment)<-[:SHIPPED_IN]-(other:L
 WHERE other.code <> 'L-0417'
 RETURN other.code AS lot
 """
+
+[[question]]
+id = "mixed-revenue-of-recalled-lots"
+kind = "mixed"
+text = "What revenue was attributed to each recalled lot, over all dates? A recalled lot is one with a quality incident of the kind recall. Revenue is attributed to lots: each order line's amount is split over the lots of its roast batch by their shares. Give the lot's code and the revenue in euros, rounded to the cent."
+columns = ["lot", "revenue"]
+key = ["lot"]
+ordered = false
+tolerance = { revenue = 0.005 }
+sql = """
+select l.code as lot,
+       round(sum(ol.amount * rbl.share), 2) as revenue
+from order_line ol
+join roast_batch_lot rbl on rbl.roast_batch_code = ol.roast_batch_code
+join lot l on l.code = rbl.lot_code
+where l.code in (select qi.lot_code from quality_incident qi where qi.kind = 'recall')
+group by l.code
+"""
+
+[question.cube]
+members = ["origin_sales.lot", "origin_sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["origin_sales.revenue"]
+dimensions = ["origin_sales.lot"]
+# The recalled lots, as the graph gives them in path-farms-of-recalled-lots.
+filters = [{ member = "origin_sales.lot", operator = "equals", values = ["L-0152", "L-0417"] }]
+
+[[question]]
+id = "mixed-revenue-2025-of-products-from-cerro-alto"
+kind = "mixed"
+text = "What was the revenue in 2025 of each product roasted from lots of the cooperative Cerro Alto? A product was roasted from a lot when the lot is a component of one of the product's roast batches. A product's revenue is the sum of the amounts of all its order lines, whatever lots filled them, by the date of the order. Give the product's name and the revenue in euros, rounded to the cent."
+columns = ["product", "revenue"]
+key = ["product"]
+ordered = false
+tolerance = { revenue = 0.005 }
+sql = """
+select p.name as product,
+       round(sum(ol.amount), 2) as revenue
+from order_line ol
+join sales_order o on o.code = ol.order_code
+join product p on p.code = ol.product_code
+where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
+  and p.code in (
+    select rb.product_code
+    from cooperative co
+    join lot l on l.cooperative_code = co.code
+    join roast_batch_lot rbl on rbl.lot_code = l.code
+    join roast_batch rb on rb.code = rbl.roast_batch_code
+    where co.name = 'Cerro Alto'
+  )
+group by p.code, p.name
+"""
+
+[question.cube]
+members = ["sales.product", "sales.revenue"]
+places = { revenue = 2 }
+
+[question.cube.query]
+measures = ["sales.revenue"]
+dimensions = ["sales.product_code", "sales.product"]
+timeDimensions = [{ dimension = "sales.ordered_on", dateRange = ["2025-01-01", "2025-12-31"] }]
+# The codes of the products roasted from Cerro Alto's lots, the products the graph gives in
+# path-products-of-cooperative-cerro-alto.
+filters = [{ member = "sales.product_code", operator = "equals", values = ["P-09", "P-11", "P-16", "P-17", "P-18", "P-19", "P-24", "P-27", "P-38"] }]

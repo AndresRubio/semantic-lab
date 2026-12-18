@@ -21,8 +21,10 @@ from semantic_lab.domain.ontology import Ontology
 from semantic_lab.domain.taxonomy import Taxonomy
 from semantic_lab.rdf.mapping import load_mapping
 
-GOOD_CLASS = "sl:A:\n    postgres: {table: farm, key: [code]}\n    neo4j: {label: A}\n"
-GOOD_PROPERTY = "sl:p:\n    postgres: {columns: [farm.name]}\n    neo4j: {property: p}\n"
+GOOD_CLASS = "sl:A:\n    postgres: {table: farm, key: [code]}\n    neo4j: {label: A}\n    cube: none\n"
+GOOD_PROPERTY = (
+    "sl:p:\n    postgres: {columns: [farm.name]}\n    neo4j: {property: p}\n    cube: none\n"
+)
 
 
 def document(classes: str = GOOD_CLASS, properties: str = GOOD_PROPERTY) -> str:
@@ -32,12 +34,12 @@ def document(classes: str = GOOD_CLASS, properties: str = GOOD_PROPERTY) -> str:
     return f"classes:\n{indent(classes)}properties:\n{indent(properties)}"
 
 
-def class_entry(postgres: str, neo4j: str = "{label: A}") -> str:
-    return f"sl:A:\n  postgres: {postgres}\n  neo4j: {neo4j}\n"
+def class_entry(postgres: str, neo4j: str = "{label: A}", cube: str = "none") -> str:
+    return f"sl:A:\n  postgres: {postgres}\n  neo4j: {neo4j}\n  cube: {cube}\n"
 
 
-def property_entry(postgres: str, neo4j: str = "{property: p}") -> str:
-    return f"sl:p:\n  postgres: {postgres}\n  neo4j: {neo4j}\n"
+def property_entry(postgres: str, neo4j: str = "{property: p}", cube: str = "none") -> str:
+    return f"sl:p:\n  postgres: {postgres}\n  neo4j: {neo4j}\n  cube: {cube}\n"
 
 
 REFUSALS = {
@@ -45,7 +47,7 @@ REFUSALS = {
     "top level is a list": ("- classes\n- properties\n", "top level"),
     "a term twice": (
         document(properties=GOOD_PROPERTY + GOOD_PROPERTY),
-        "the key 'sl:p' appears twice, on lines 6 and 9",
+        "the key 'sl:p' appears twice, on lines 7 and 11",
     ),
     "a key of an entry twice": (
         document(
@@ -223,6 +225,50 @@ REFUSALS = {
         document(properties=property_entry("{columns: [farm.name]}", "~")),
         "property sl:p: neo4j must be none or a mapping",
     ),
+    "class without a cube": (
+        document(classes="sl:A:\n  postgres: {table: farm, key: [code]}\n  neo4j: none\n"),
+        "class sl:A has no cube",
+    ),
+    "property without a cube": (
+        document(properties="sl:p:\n  postgres: {columns: [farm.name]}\n  neo4j: none\n"),
+        "property sl:p has no cube",
+    ),
+    "an empty cube list": (
+        document(properties=property_entry("{columns: [farm.name]}", cube="[]")),
+        "property sl:p: cube must be none or a non-empty list of strings",
+    ),
+    "a null cube": (
+        document(classes=class_entry("{table: farm, key: [code]}", cube="~")),
+        "class sl:A: cube must be none or a non-empty list of strings",
+    ),
+    "a bare cube string that is not none": (
+        document(properties=property_entry("{columns: [farm.name]}", cube="farms.name")),
+        "property sl:p: cube must be none or a non-empty list of strings",
+    ),
+    "a cube member that is a number": (
+        document(properties=property_entry("{columns: [farm.name]}", cube="[1]")),
+        "property sl:p: cube must be none or a non-empty list of strings",
+    ),
+    "a cube member without a dot": (
+        document(properties=property_entry("{columns: [farm.name]}", cube="[name]")),
+        "property sl:p: cube: 'name' is not of the form cube.member",
+    ),
+    "a cube member with two dots": (
+        document(properties=property_entry("{columns: [farm.name]}", cube="[a.farms.name]")),
+        "property sl:p: cube: 'a.farms.name' is not of the form cube.member",
+    ),
+    "a cube member with a space": (
+        document(properties=property_entry("{columns: [farm.name]}", cube='["farms.the name"]')),
+        "property sl:p: cube: 'farms.the name' is not of the form cube.member",
+    ),
+    "a cube member written twice": (
+        document(classes=class_entry("{table: farm, key: [code]}", cube="[a.x, a.y, a.x]")),
+        "class sl:A: cube lists 'a.x' twice",
+    ),
+    "a class with no Postgres target": (
+        document(classes=class_entry("none")),
+        "class sl:A: postgres cannot be none, because a class needs a table",
+    ),
 }
 
 
@@ -259,35 +305,44 @@ def test_a_good_file_loads_with_expanded_terms_sorted_by_iri(tmp_path: Path) -> 
                 "sl:B:\n  postgres:\n    table: product\n    key: [code]\n"
                 "    when: {column: category_key, under: [category.single-origin, category.decaf]}\n"
                 "  neo4j: {relationship: ROASTED_FROM}\n"
+                "  cube: [products.code, products.count]\n"
                 + GOOD_CLASS
             ),
             properties=(
                 "sl:q:\n  postgres: {link: {table: lot_farm, from: lot_code, to: farm_code}}\n"
-                "  neo4j: {relationship: Q}\n"
+                "  neo4j: {relationship: Q}\n  cube: none\n"
                 "sl:r:\n  postgres: {columns: [farm.altitude_m]}\n  neo4j: {endpoint: start}\n"
-                "sl:s:\n  postgres: {columns: [farm.code]}\n  neo4j: none\n"
+                "  cube: none\n"
+                "sl:s:\n  postgres: {columns: [farm.code]}\n  neo4j: none\n  cube: none\n"
+                "sl:t:\n  postgres: none\n  neo4j: none\n  cube: [line_lots.margin]\n"
                 + GOOD_PROPERTY
             ),
         )
     )
     assert load_mapping(file) == Mapping(
         classes=(
-            ClassEntry(SL + "A", "farm", ("code",), None, NodeTarget("A")),
+            ClassEntry(SL + "A", "farm", ("code",), None, NodeTarget("A"), ()),
             ClassEntry(
                 SL + "B",
                 "product",
                 ("code",),
                 Condition("category_key", ("category.decaf", "category.single-origin")),
                 RelationshipTarget("ROASTED_FROM"),
+                ("products.code", "products.count"),
             ),
         ),
         properties=(
-            PropertyEntry(SL + "p", (("farm", "name"),), None, PropertyTarget("p")),
+            PropertyEntry(SL + "p", (("farm", "name"),), None, PropertyTarget("p"), ()),
             PropertyEntry(
-                SL + "q", (), Link("lot_farm", "lot_code", "farm_code"), RelationshipTarget("Q")
+                SL + "q",
+                (),
+                Link("lot_farm", "lot_code", "farm_code"),
+                RelationshipTarget("Q"),
+                (),
             ),
-            PropertyEntry(SL + "r", (("farm", "altitude_m"),), None, EndpointTarget("start")),
-            PropertyEntry(SL + "s", (("farm", "code"),), None, None),
+            PropertyEntry(SL + "r", (("farm", "altitude_m"),), None, EndpointTarget("start"), ()),
+            PropertyEntry(SL + "s", (("farm", "code"),), None, None, ()),
+            PropertyEntry(SL + "t", (), None, None, ("line_lots.margin",)),
         ),
     )
 
@@ -296,7 +351,7 @@ def test_the_file_maps_every_term_and_every_column(
     mapping: Mapping, ontology: Ontology, taxonomy: Taxonomy
 ) -> None:
     assert problems(mapping, ontology, taxonomy) == ()
-    assert (len(mapping.classes), len(mapping.properties)) == (14, 50)
+    assert (len(mapping.classes), len(mapping.properties)) == (14, 51)
     assert len(mapping.postgres_columns()) == 63
 
 
@@ -332,21 +387,23 @@ ENDPOINTS: dict[str, Literal["start", "end"]] = {
     "fromBatch": "end",
 }
 PROJECTED_CLASSES = {"BatchComponent": "ROASTED_FROM", "OrderLine": "CONTAINS"}
+NO_NEO4J_TARGET = {"margin", "sells"}
 
 
 def test_the_neo4j_targets_of_the_file(mapping: Mapping, ontology: Ontology) -> None:
     properties: dict[str, PropertyTarget | RelationshipTarget | EndpointTarget | None] = {}
     for term in ontology.properties:
         name = term.iri.removeprefix(SL)
-        if term.kind == "datatype":
+        if name in NO_NEO4J_TARGET:
+            properties[term.iri] = None
+        elif term.kind == "datatype":
             properties[term.iri] = PropertyTarget(name)
         elif name in RELATIONSHIP_TYPES:
             properties[term.iri] = RelationshipTarget(RELATIONSHIP_TYPES[name])
         elif name in ENDPOINTS:
             properties[term.iri] = EndpointTarget(ENDPOINTS[name])
         else:
-            properties[term.iri] = None
-    assert [iri for iri, target in properties.items() if target is None] == [SL + "sells"]
+            raise AssertionError(f"{name} has no expected target")
     assert {e.iri: e.neo4j for e in mapping.properties} == properties
     classes: dict[str, NodeTarget | RelationshipTarget] = {}
     for ontology_class in ontology.classes:
@@ -357,4 +414,44 @@ def test_the_neo4j_targets_of_the_file(mapping: Mapping, ontology: Ontology) -> 
             else NodeTarget(name)
         )
     assert {e.iri: e.neo4j for e in mapping.classes} == classes
-    assert len(properties) + len(classes) == 64
+    assert len(properties) + len(classes) == 65
+
+
+# The table "The Cube targets" of the unit 5 plan. Every other term has `cube: none`.
+CUBE_TARGETS = {
+    "OrderLine": ("order_lines.id", "order_lines.count", "line_lots.id"),
+    "Order": ("orders.code", "orders.count"),
+    "Customer": ("customers.code", "customers.count"),
+    "Product": ("products.code", "products.count"),
+    "Lot": ("lots.code", "lots.count"),
+    "Cooperative": ("cooperatives.code",),
+    "amount": ("order_lines.revenue", "orders.value", "orders.average_value", "line_lots.revenue"),
+    "kg": ("order_lines.kg", "line_lots.kg"),
+    "bags": ("order_lines.bags",),
+    "margin": ("line_lots.margin",),
+    "weightKg": ("lots.weight_kg",),
+    "harvestedOn": ("lots.harvested_on",),
+    "orderedOn": ("orders.ordered_on", "orders.quarter"),
+    "name": ("customers.name", "products.name", "cooperatives.name"),
+    "segment": ("customers.segment",),
+    "city": ("customers.city",),
+    "country": ("customers.country",),
+    "standard": ("lots.organic_at_harvest",),
+    "flavourNote": ("product_flavours.id", "product_flavours.flavour_key", "product_flavours.flavour"),
+    "process": ("process_groups.id", "process_groups.group_key", "process_groups.group"),
+    "inRegion": ("regions.key", "regions.region", "regions.country", "regions.continent"),
+}
+
+
+def test_the_cube_targets_of_the_file(mapping: Mapping, ontology: Ontology) -> None:
+    terms = [c.iri for c in ontology.classes] + [p.iri for p in ontology.properties]
+    expected = {iri: CUBE_TARGETS.get(iri.removeprefix(SL), ()) for iri in terms}
+    found = {e.iri: e.cube for e in mapping.classes} | {e.iri: e.cube for e in mapping.properties}
+    assert found == expected
+    assert set(CUBE_TARGETS) <= {iri.removeprefix(SL) for iri in terms}
+    assert len(mapping.cube_members()) == sum(len(members) for members in CUBE_TARGETS.values())
+
+
+def test_the_margin_has_a_cube_target_alone(mapping: Mapping) -> None:
+    (margin,) = (e for e in mapping.properties if e.iri == SL + "margin")
+    assert (margin.columns, margin.link, margin.neo4j) == ((), None, None)

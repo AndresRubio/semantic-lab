@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from semantic_lab.domain.ontology import NAMESPACE
 
 PREFIX = "sl:"
 NO_TARGET = "none"
+_MEMBER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*")
 
 
 class _UniqueKeys(yaml.SafeLoader):
@@ -131,6 +133,24 @@ def _target[T](value: Any, where: str, kinds: dict[str, Callable[[Any, str], T]]
     return kinds[kind](content, f"{where}.{kind}")
 
 
+def _cube(value: Any, where: str) -> tuple[str, ...]:
+    """A cube value: `none`, or a list of `cube.member` names with each name once."""
+    if value == NO_TARGET:
+        return ()
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(item, str) for item in value)
+    ):
+        raise MappingError(f"{where} must be {NO_TARGET} or a non-empty list of strings")
+    for name in value:
+        if not _MEMBER.fullmatch(name):
+            raise MappingError(f"{where}: {name!r} is not of the form cube.member")
+        if value.count(name) > 1:
+            raise MappingError(f"{where} lists {name!r} twice")
+    return tuple(value)
+
+
 CLASS_TARGETS: dict[str, Callable[[Any, str], NodeTarget | RelationshipTarget]] = {
     "label": lambda v, w: NodeTarget(_name(v, w)),
     "relationship": lambda v, w: RelationshipTarget(_name(v, w)),
@@ -145,8 +165,10 @@ PROPERTY_TARGETS: dict[
 
 
 def _class(term: str, entry: Any) -> ClassEntry:
-    entry = _keys(entry, f"class {term}", ["postgres", "neo4j"])
+    entry = _keys(entry, f"class {term}", ["postgres", "neo4j", "cube"])
     where = f"class {term}: postgres"
+    if entry["postgres"] == NO_TARGET:
+        raise MappingError(f"{where} cannot be {NO_TARGET}, because a class needs a table")
     postgres = _keys(entry["postgres"], where, ["table", "key"], ["when"])
     when = None
     if "when" in postgres:
@@ -161,6 +183,7 @@ def _class(term: str, entry: Any) -> ClassEntry:
         _names(postgres["key"], f"{where}.key"),
         when,
         _target(entry["neo4j"], f"class {term}: neo4j", CLASS_TARGETS),
+        _cube(entry["cube"], f"class {term}: cube"),
     )
 
 
@@ -173,8 +196,11 @@ def _column(value: str, where: str) -> tuple[str, str]:
 
 def _property(term: str, entry: Any) -> PropertyEntry:
     where = f"property {term}"
-    entry = _keys(entry, where, ["postgres", "neo4j"])
+    entry = _keys(entry, where, ["postgres", "neo4j", "cube"])
     neo4j = _target(entry["neo4j"], f"{where}: neo4j", PROPERTY_TARGETS)
+    cube = _cube(entry["cube"], f"{where}: cube")
+    if entry["postgres"] == NO_TARGET:
+        return PropertyEntry(_iri(term), (), None, neo4j, cube)
     where = f"{where}: postgres"
     postgres = _keys(entry["postgres"], where, [], ["columns", "link"])
     if ("columns" in postgres) == ("link" in postgres):
@@ -182,7 +208,7 @@ def _property(term: str, entry: Any) -> PropertyEntry:
     if "columns" in postgres:
         names = _names(postgres["columns"], f"{where}.columns")
         columns = tuple(_column(n, f"{where}.columns") for n in names)
-        return PropertyEntry(_iri(term), columns, None, neo4j)
+        return PropertyEntry(_iri(term), columns, None, neo4j, cube)
     link = _keys(postgres["link"], f"{where}.link", ["table", "from", "to"])
     return PropertyEntry(
         _iri(term),
@@ -193,4 +219,5 @@ def _property(term: str, entry: Any) -> PropertyEntry:
             _name(link["to"], f"{where}.link.to"),
         ),
         neo4j,
+        cube,
     )

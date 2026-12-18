@@ -12,12 +12,13 @@ from neo4j.exceptions import DriverError, Neo4jError
 
 from semantic_lab import bolt, config, pg
 from semantic_lab.domain import graph as graph_domain
-from semantic_lab.domain.errors import MappingError, OntologyError, TaxonomyError
-from semantic_lab.domain.mapping import problems
+from semantic_lab.domain.errors import MappingError, ModelError, OntologyError, TaxonomyError
+from semantic_lab.domain.checks import mapping_problems
 from semantic_lab.graph import project, source
 from semantic_lab.rdf.mapping import load_mapping
 from semantic_lab.rdf.ontology import ontology_graph, ontology_of
 from semantic_lab.rdf.taxonomy import load_taxonomy
+from semantic_lab.semantic.model import load_model
 
 
 def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) -> int:
@@ -26,6 +27,9 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     )
     parser.add_argument(
         "--ontology-dir", type=Path, default=Path("ontology"), help="the folder of the files"
+    )
+    parser.add_argument(
+        "--cube-dir", type=Path, default=Path("cube/model"), help="the folder of the Cube model"
     )
     args = parser.parse_args(argv)
     try:
@@ -48,7 +52,12 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     except MappingError as error:
         err.write(f"mapping: {_one_line(error)}\n")
         return 1
-    found = problems(mapping, ontology, taxonomy) or graph_domain.problems(mapping, ontology)
+    try:
+        model = load_model(args.cube_dir)
+    except ModelError as error:
+        err.write(f"cube model: {_one_line(error)}\n")
+        return 1
+    found = mapping_problems(mapping, ontology, taxonomy, model)
     if found:
         err.write(f"mapping: {_one_line(found[0])}\n")
         return 1

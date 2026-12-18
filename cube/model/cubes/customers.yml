@@ -1,0 +1,36 @@
+cubes:
+  - name: customers
+    description: The customers who place orders, cafes, shops and restaurants.
+    sql_table: customer
+    dimensions:
+      - name: code
+        description: The customer's code.
+        sql: code
+        type: string
+        primary_key: true
+        meta: {iri: "https://semantic-lab.example/ontology#Customer"}
+      - name: name
+        description: The customer's name.
+        sql: name
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#name"}
+      - name: segment
+        description: The customer's segment, one of cafe, shop and restaurant.
+        sql: segment
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#segment"}
+      - name: city
+        description: The city the customer is in.
+        sql: city
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#city"}
+      - name: country
+        description: The country the customer is in.
+        sql: country
+        type: string
+        meta: {iri: "https://semantic-lab.example/ontology#country"}
+    measures:
+      - name: count
+        description: The number of customers.
+        type: count
+        meta: {iri: "https://semantic-lab.example/ontology#Customer"}

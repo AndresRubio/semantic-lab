@@ -12,6 +12,7 @@ from rdflib import Graph
 
 from semantic_lab.domain.ontology import Ontology
 from semantic_lab.domain.records import Dataset
+from semantic_lab.domain.semantic import SemanticModel
 from semantic_lab.domain.taxonomy import Taxonomy
 from semantic_lab.rdf.mapping import load_mapping
 from tests.support import mutate_mapping
@@ -34,8 +35,10 @@ UNNOTICED = {
 
 
 @pytest.fixture(scope="module")
-def world(taxonomy: Taxonomy, ontology: Ontology, shapes: Graph, dataset: Dataset) -> World:
-    return mutate_mapping.world_of(taxonomy, ontology, shapes, dataset)
+def world(
+    taxonomy: Taxonomy, ontology: Ontology, shapes: Graph, dataset: Dataset, model: SemanticModel
+) -> World:
+    return mutate_mapping.world_of(taxonomy, ontology, shapes, dataset, model)
 
 
 @pytest.mark.parametrize("term", TERMS[:-1])
