@@ -80,6 +80,27 @@ def test_the_repository_folder_passes_all_four_checks() -> None:
     assert "from the first 20 orders" in lines[3]
 
 
+def test_the_mapping_line_of_the_repository_counts_its_labels_and_types() -> None:
+    _, out, _ = run("--orders", "0")
+    mapping = blocks(out)[2]
+    assert (mapping.status, mapping.problems) == ("ok", [])
+    assert mapping.covered == (
+        "14 classes, 50 properties, 63 columns, 12 labels, 15 relationship types"
+    )
+
+
+def test_a_label_that_is_no_plain_name_fails_the_mapping_check_and_skips_the_export(
+    tmp_path: Path,
+) -> None:
+    folder = copy_folder(tmp_path)
+    edit(folder / "mapping.yaml", "neo4j: {label: Lot}", 'neo4j: {label: "Lot Node"}')
+    code, out, err = run("--ontology-dir", str(folder), "--orders", "5")
+    assert_the_export_did_not_run(code, out, err, "Lot Node")
+    mapping = blocks(out)[2]
+    assert mapping.status == "FAIL"
+    assert len(mapping.problems) == 1
+
+
 def test_two_runs_print_the_same_text() -> None:
     assert run("--orders", "5") == run("--orders", "5")
 

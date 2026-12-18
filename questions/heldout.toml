@@ -88,3 +88,67 @@ where o.ordered_on >= date '2025-01-01' and o.ordered_on < date '2026-01-01'
   )
 group by 1
 """
+
+[[question]]
+id = "path-customers-of-lot-0152"
+kind = "path"
+text = "Which customers received coffee from lot L-0152? A customer received it when one of its orders has a line filled from a roast batch that the lot is a component of. Give each customer's name."
+columns = ["customer"]
+key = ["customer"]
+ordered = false
+sql = """
+select distinct c.name as customer
+from roast_batch_lot rbl
+join order_line ol on ol.roast_batch_code = rbl.roast_batch_code
+join sales_order o on o.code = ol.order_code
+join customer c on c.code = o.customer_code
+where rbl.lot_code = 'L-0152'
+"""
+cypher = """
+MATCH (:Lot {code: 'L-0152'})<-[:ROASTED_FROM]-(:RoastBatch)<-[:CONTAINS]-(:Order)-[:PLACED_BY]->(c:Customer)
+RETURN DISTINCT c.name AS customer
+"""
+
+[[question]]
+id = "path-cooperatives-of-customer-ultramarinos-jazmin"
+kind = "path"
+text = "From which cooperatives did the customer Ultramarinos Jazmin receive coffee? It received a cooperative's coffee when one of its orders has a line filled from a roast batch with a component lot of that cooperative. Give each cooperative's name."
+columns = ["cooperative"]
+key = ["cooperative"]
+ordered = false
+sql = """
+select distinct co.name as cooperative
+from customer c
+join sales_order o on o.customer_code = c.code
+join order_line ol on ol.order_code = o.code
+join roast_batch_lot rbl on rbl.roast_batch_code = ol.roast_batch_code
+join lot l on l.code = rbl.lot_code
+join cooperative co on co.code = l.cooperative_code
+where c.name = 'Ultramarinos Jazmin'
+"""
+cypher = """
+MATCH (:Customer {name: 'Ultramarinos Jazmin'})<-[:PLACED_BY]-(:Order)-[:CONTAINS]->(:RoastBatch)-[:ROASTED_FROM]->(:Lot)-[:PRODUCED_BY]->(co:Cooperative)
+RETURN DISTINCT co.name AS cooperative
+"""
+
+[[question]]
+id = "path-blends-with-a-recalled-lot"
+kind = "path"
+text = "Which blends used a recalled lot? A blend is a product whose category is blend or under it, and it used a lot when the lot is a component of one of its roast batches. Give the product's name and the lot's code, one row for each pair."
+columns = ["product", "lot"]
+key = ["product", "lot"]
+ordered = false
+sql = """
+select distinct p.name as product, l.code as lot
+from quality_incident qi
+join lot l on l.code = qi.lot_code
+join roast_batch_lot rbl on rbl.lot_code = l.code
+join roast_batch rb on rb.code = rbl.roast_batch_code
+join product p on p.code = rb.product_code
+join concept_closure cc on cc.descendant_key = p.category_key
+where qi.kind = 'recall' and cc.ancestor_key = 'category.blend'
+"""
+cypher = """
+MATCH (:QualityIncident {kind: 'recall'})-[:AFFECTS]->(l:Lot)<-[:ROASTED_FROM]-(:RoastBatch)-[:BATCH_OF]->(p:Product:Blend)
+RETURN DISTINCT p.name AS product, l.code AS lot
+"""

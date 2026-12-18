@@ -34,9 +34,14 @@ def test_every_expected_row_has_one_value_per_column_and_at_most_200_rows() -> N
             assert len(row) == len(question.columns), question.id
 
 
-def test_there_are_eight_dev_and_four_heldout_questions_or_more() -> None:
-    assert len(dev()) >= 8
-    assert len(heldout()) >= 4
+def test_there_are_fourteen_dev_and_seven_heldout_questions_or_more() -> None:
+    assert len(dev()) >= 14
+    assert len(heldout()) >= 7
+
+
+def test_every_path_question_has_a_cypher_and_no_other_kind_has_one_yet() -> None:
+    for question in dev() + heldout():
+        assert (question.cypher is not None) == (question.kind == "path"), question.id
 
 
 def test_the_expected_files_are_valid_json_with_a_rows_list() -> None:

@@ -15,7 +15,8 @@ from semantic_lab.domain.errors import (
     OntologyError,
     TaxonomyError,
 )
-from semantic_lab.domain.mapping import Mapping, problems
+from semantic_lab.domain import graph
+from semantic_lab.domain.mapping import Mapping, NodeTarget, RelationshipTarget, problems
 from semantic_lab.domain.ontology import NAMESPACE, Ontology
 from semantic_lab.domain.sample import first_orders
 from semantic_lab.domain.taxonomy import Taxonomy
@@ -114,12 +115,26 @@ def mapping_check(
             if value is None
         )
         return Check("mapping", "not run", absent), None
+    labels, types = neo4j_names(mapping)
     covered = (
         f"{len(mapping.classes)} classes, {len(mapping.properties)} properties, "
-        f"{len(mapping.postgres_columns())} columns"
+        f"{len(mapping.postgres_columns())} columns, "
+        f"{len(labels)} labels, {len(types)} relationship types"
     )
-    found = problems(mapping, ontology, taxonomy)
+    found = problems(mapping, ontology, taxonomy) or graph.problems(mapping, ontology)
     return Check("mapping", covered, found), None if found else mapping
+
+
+def neo4j_names(mapping: Mapping) -> tuple[frozenset[str], frozenset[str]]:
+    """The labels and the relationship types the mapping names, without Concept and BROADER."""
+    targets: list[graph.Target] = [
+        *(entry.neo4j for entry in mapping.classes),
+        *(entry.neo4j for entry in mapping.properties),
+    ]
+    return (
+        frozenset(t.label for t in targets if isinstance(t, NodeTarget)),
+        frozenset(t.type for t in targets if isinstance(t, RelationshipTarget)),
+    )
 
 
 def export_check(

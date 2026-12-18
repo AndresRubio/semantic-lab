@@ -5,7 +5,7 @@ from typing import Any, NamedTuple
 import pytest
 
 from semantic_lab.evals.questions import Question, QuestionError
-from semantic_lab.evals.reference import run_sql, sort_rows
+from semantic_lab.evals.reference import arrange, run_sql, sort_rows
 
 
 class Column(NamedTuple):
@@ -119,3 +119,32 @@ def test_run_sql_treats_two_nulls_in_the_key_as_the_same_value() -> None:
 def test_run_sql_refuses_other_columns() -> None:
     with pytest.raises(QuestionError, match="returns columns"):
         rows_of(("country", "other"), [], question(("country",)))
+
+
+def test_arrange_sorts_an_unordered_question_by_its_key() -> None:
+    rows = arrange(question(("country",)), NAMES, [["Peru", 3], ["Kenya", 5]])
+    assert rows == [["Kenya", 5], ["Peru", 3]]
+
+
+def test_arrange_keeps_the_order_of_an_ordered_question() -> None:
+    rows = arrange(question(("country",), ordered=True), NAMES, [["Peru", 3], ["Kenya", 5]])
+    assert rows == [["Peru", 3], ["Kenya", 5]]
+
+
+def test_arrange_refuses_other_column_names_and_names_both_lists() -> None:
+    with pytest.raises(
+        QuestionError, match=r"\['revenue', 'country'\].*\['country', 'revenue'\]"
+    ):
+        arrange(question(("country",)), ("revenue", "country"), [])
+
+
+def test_arrange_refuses_a_key_that_repeats() -> None:
+    with pytest.raises(QuestionError, match=r"metric-one.*does not identify a row"):
+        arrange(question(("country",)), NAMES, [["Peru", 3], ["Peru", 4]])
+
+
+@pytest.mark.parametrize("value", [["Peru"], {"name": "Peru"}])
+def test_arrange_refuses_a_key_value_that_is_a_list_or_a_map(value: object) -> None:
+    # A Cypher query can return either, and neither can be hashed or sorted beside text.
+    with pytest.raises(QuestionError, match=r"metric-one.*key column country holds a"):
+        arrange(question(("country",)), NAMES, [[value, 3], ["Kenya", 5]])

@@ -1,137 +1,203 @@
-# Where each ontology term lives in Postgres. `domain.mapping.problems` checks it against the ontology.
+# Where each ontology term lives in Postgres and in Neo4j. `domain.mapping.problems` checks the
+# postgres targets against the ontology and `domain.graph.problems` checks the neo4j ones.
 classes:
   sl:BatchComponent:
     postgres: {table: roast_batch_lot, key: [roast_batch_code, lot_code]}
+    neo4j: {relationship: ROASTED_FROM}
   sl:Blend:
     postgres:
       table: product
       key: [code]
       when: {column: category_key, under: [category.blend]}
+    neo4j: {label: Blend}
   sl:Certification:
     postgres: {table: cooperative_certification, key: [cooperative_code, certification, valid_from]}
+    neo4j: {label: Certification}
   sl:Cooperative:
     postgres: {table: cooperative, key: [code]}
+    neo4j: {label: Cooperative}
   sl:Customer:
     postgres: {table: customer, key: [code]}
+    neo4j: {label: Customer}
   sl:Farm:
     postgres: {table: farm, key: [code]}
+    neo4j: {label: Farm}
   sl:Lot:
     postgres: {table: lot, key: [code]}
+    neo4j: {label: Lot}
   sl:Order:
     postgres: {table: sales_order, key: [code]}
+    neo4j: {label: Order}
   sl:OrderLine:
     postgres: {table: order_line, key: [order_code, line_no]}
+    neo4j: {relationship: CONTAINS}
   sl:Product:
     postgres: {table: product, key: [code]}
+    neo4j: {label: Product}
   sl:QualityIncident:
     postgres: {table: quality_incident, key: [code]}
+    neo4j: {label: QualityIncident}
   sl:RoastBatch:
     postgres: {table: roast_batch, key: [code]}
+    neo4j: {label: RoastBatch}
   sl:Shipment:
     postgres: {table: shipment, key: [code]}
+    neo4j: {label: Shipment}
   sl:SingleLotProduct:
     postgres:
       table: product
       key: [code]
       when: {column: category_key, under: [category.decaf, category.single-origin]}
+    neo4j: {label: SingleLotProduct}
 properties:
   sl:affects:
     postgres: {columns: [quality_incident.lot_code]}
+    neo4j: {relationship: AFFECTS}
   sl:altitudeMetres:
     postgres: {columns: [farm.altitude_m]}
+    neo4j: {property: altitudeMetres}
   sl:amount:
     postgres: {columns: [order_line.amount]}
+    neo4j: {property: amount}
   sl:arrivedOn:
     postgres: {columns: [shipment.arrived_on]}
+    neo4j: {property: arrivedOn}
   sl:bagWeightGrams:
     postgres: {columns: [product.bag_weight_g]}
+    neo4j: {property: bagWeightGrams}
   sl:bags:
     postgres: {columns: [order_line.bags]}
+    neo4j: {property: bags}
   sl:batchOf:
     postgres: {columns: [roast_batch.product_code]}
+    neo4j: {relationship: BATCH_OF}
   sl:category:
     postgres: {columns: [product.category_key]}
+    neo4j: {relationship: CATEGORY}
   sl:city:
     postgres: {columns: [customer.city]}
+    neo4j: {property: city}
   sl:code:
     postgres: {columns: [cooperative.code, farm.code, shipment.code, lot.code, product.code, roast_batch.code, customer.code, sales_order.code, quality_incident.code]}
+    neo4j: {property: code}
   sl:componentOf:
     postgres: {columns: [roast_batch_lot.roast_batch_code]}
+    neo4j: {endpoint: start}
   sl:costPerKg:
     postgres: {columns: [roast_batch.cost_per_kg]}
+    neo4j: {property: costPerKg}
   sl:country:
     postgres: {columns: [customer.country]}
+    neo4j: {property: country}
   sl:departedOn:
     postgres: {columns: [shipment.departed_on]}
+    neo4j: {property: departedOn}
   sl:description:
     postgres: {columns: [quality_incident.description]}
+    neo4j: {property: description}
   sl:destinationPort:
     postgres: {columns: [shipment.destination_port]}
+    neo4j: {property: destinationPort}
   sl:flavourNote:
     postgres: {link: {table: product_flavour, from: product_code, to: flavour_key}}
+    neo4j: {relationship: FLAVOUR_NOTE}
   sl:fromBatch:
     postgres: {columns: [order_line.roast_batch_code]}
+    neo4j: {endpoint: end}
   sl:fromLot:
     postgres: {columns: [roast_batch_lot.lot_code]}
+    neo4j: {endpoint: end}
   sl:harvestedFrom:
     postgres: {link: {table: lot_farm, from: lot_code, to: farm_code}}
+    neo4j: {relationship: HARVESTED_FROM}
   sl:harvestedOn:
     postgres: {columns: [lot.harvested_on]}
+    neo4j: {property: harvestedOn}
   sl:heldBy:
     postgres: {columns: [cooperative_certification.cooperative_code]}
+    neo4j: {relationship: HELD_BY}
   sl:inRegion:
     postgres: {columns: [cooperative.region_key]}
+    neo4j: {relationship: IN_REGION}
   sl:kg:
     postgres: {columns: [order_line.kg]}
+    neo4j: {property: kg}
   sl:kind:
     postgres: {columns: [quality_incident.kind]}
+    neo4j: {property: kind}
   sl:lineNo:
     postgres: {columns: [order_line.line_no]}
+    neo4j: {property: lineNo}
   sl:lineOf:
     postgres: {columns: [order_line.order_code]}
+    neo4j: {endpoint: start}
   sl:listPrice:
     postgres: {columns: [product.list_price]}
+    neo4j: {property: listPrice}
   sl:memberOf:
     postgres: {columns: [farm.cooperative_code]}
+    neo4j: {relationship: MEMBER_OF}
   sl:name:
     postgres: {columns: [cooperative.name, farm.name, product.name, customer.name]}
+    neo4j: {property: name}
   sl:orderedOn:
     postgres: {columns: [sales_order.ordered_on]}
+    neo4j: {property: orderedOn}
   sl:originPort:
     postgres: {columns: [shipment.origin_port]}
+    neo4j: {property: originPort}
   sl:originRegion:
     postgres: {columns: [product.origin_region_key]}
+    neo4j: {relationship: ORIGIN_REGION}
   sl:outputKg:
     postgres: {columns: [roast_batch.output_kg]}
+    neo4j: {property: outputKg}
   sl:placedBy:
     postgres: {columns: [sales_order.customer_code]}
+    neo4j: {relationship: PLACED_BY}
   sl:pricePerKg:
     postgres: {columns: [lot.price_per_kg]}
+    neo4j: {property: pricePerKg}
   sl:process:
     postgres: {columns: [lot.process_key]}
+    neo4j: {relationship: PROCESS}
   sl:producedBy:
     postgres: {columns: [lot.cooperative_code]}
+    neo4j: {relationship: PRODUCED_BY}
   sl:reportedOn:
     postgres: {columns: [quality_incident.reported_on]}
+    neo4j: {property: reportedOn}
   sl:roastedOn:
     postgres: {columns: [roast_batch.roasted_on]}
+    neo4j: {property: roastedOn}
   sl:segment:
     postgres: {columns: [customer.segment]}
+    neo4j: {property: segment}
   sl:sells:
+    # No target: the line's product is its batch's.
     postgres: {columns: [order_line.product_code]}
+    neo4j: none
   sl:share:
     postgres: {columns: [roast_batch_lot.share]}
+    neo4j: {property: share}
   sl:shippedIn:
     postgres: {columns: [lot.shipment_code]}
+    neo4j: {relationship: SHIPPED_IN}
   sl:standard:
     postgres: {columns: [cooperative_certification.certification]}
+    neo4j: {property: standard}
   sl:unitPrice:
     postgres: {columns: [order_line.unit_price]}
+    neo4j: {property: unitPrice}
   sl:validFrom:
     postgres: {columns: [cooperative_certification.valid_from]}
+    neo4j: {property: validFrom}
   sl:validUntil:
     postgres: {columns: [cooperative_certification.valid_until]}
+    neo4j: {property: validUntil}
   sl:variety:
     postgres: {columns: [lot.variety]}
+    neo4j: {property: variety}
   sl:weightKg:
     postgres: {columns: [lot.weight_kg]}
+    neo4j: {property: weightKg}

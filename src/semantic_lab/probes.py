@@ -5,10 +5,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 import httpx
-from neo4j import GraphDatabase
-from neo4j.exceptions import ConfigurationError
 
-from semantic_lab import pg, redaction
+from semantic_lab import bolt, pg, redaction
 from semantic_lab.config import Settings
 from semantic_lab.semantic import token
 
@@ -24,10 +22,6 @@ def _failure(service: str, error: Exception, secrets: Iterable[str] = ()) -> Che
     return Check(service, False, redaction.detail(error, secrets))
 
 
-def _unparsable(service: str, error: Exception, what: str) -> Check:
-    return Check(service, False, redaction.unparsable_detail(error, what))
-
-
 def postgres(dsn: str, timeout: float = 5.0) -> Check:
     try:
         with pg.connect(dsn, int(timeout)) as connection:
@@ -41,17 +35,12 @@ def postgres(dsn: str, timeout: float = 5.0) -> Check:
 
 def neo4j(uri: str, user: str, password: str, timeout: float = 5.0) -> Check:
     try:
-        with GraphDatabase.driver(
-            uri,
-            auth=(user, password),
-            connection_timeout=timeout,
-            max_transaction_retry_time=0,
-        ) as driver:
+        with bolt.connect(uri, user, password, timeout) as driver:
             driver.execute_query("RETURN 1")
-    except (ConfigurationError, ValueError) as error:
-        return _unparsable("neo4j", error, "URI")
+    except bolt.ConnectError as error:
+        return Check("neo4j", False, str(error))
     except Exception as error:
-        return _failure("neo4j", error, [password])
+        return Check("neo4j", False, bolt.detail(error, password))
     return Check("neo4j", True, "RETURN 1")
 
 
