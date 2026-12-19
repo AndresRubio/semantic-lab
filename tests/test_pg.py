@@ -99,6 +99,28 @@ def test_a_password_with_an_unescaped_at_sign_leaves_no_part_of_it_in_the_line(d
     assert dsn.split(":")[2].split("@")[0] not in message
 
 
+PORT_TAIL_DSN = "postgresql://u:ab@127.0.0.1:5Secr3t@x/lab"
+
+
+def test_connect_blanks_a_port_that_holds_the_tail_of_a_password() -> None:
+    # The driver refuses this DSN with an OperationalError, so it takes the branch of `connect`
+    # that calls `detail`, and its message quotes the port.
+    with pytest.raises(pg.ConnectError) as raised:
+        pg.connect(PORT_TAIL_DSN, timeout=2)
+
+    message = str(raised.value)
+    assert message.startswith("OperationalError: ")
+    assert "Secr3t" not in message
+
+
+def test_detail_blanks_a_port_that_holds_the_tail_of_a_password() -> None:
+    error = psycopg.OperationalError(
+        'connection is bad: invalid integer value "5Secr3t@x" for connection option "port"'
+    )
+
+    assert "Secr3t" not in pg.detail(error, PORT_TAIL_DSN)
+
+
 def test_detail_blanks_a_host_that_holds_an_at_sign() -> None:
     dsn = "postgresql://lab:first@tailXw9@127.0.0.1:1/lab"
     error = psycopg.OperationalError("failed to resolve host 'tailXw9@127.0.0.1': no such name")

@@ -2,6 +2,8 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from semantic_lab import config
+from semantic_lab.commands import ask
 from tests.support import envfile
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -66,3 +68,8 @@ def test_env_is_ignored_by_git() -> None:
         ["git", "check-ignore", ".env"], cwd=ROOT, capture_output=True, check=False
     )
     assert result.returncode == 0
+
+
+def test_every_secret_of_the_example_is_long_enough_for_ask() -> None:
+    settings = config.load(envfile.read(FILES["example"]))
+    assert ask.short_secret(settings) is None

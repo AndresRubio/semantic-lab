@@ -52,18 +52,25 @@ def detail(error: Exception, dsn: str) -> str:
     blanked.
 
     A password that holds an `@` the DSN does not escape ends at that `@`, and the driver reads
-    the rest of it as the start of the host, so a host that holds an `@` is blanked too. The
-    hosts go first: such a host cannot sit inside the password, and the password can sit inside
-    the host."""
-    return redaction.detail(error, [*_hosts_with_at(dsn), redaction.dsn_password(dsn)])
+    the rest of it as the start of the host, or of the port when a `:` came before it. So every
+    parsed value that holds an `@` is blanked too, the longest first so a shorter one cannot
+    leave a tail. Such a value cannot sit inside the password, and the password can sit inside
+    it, so these go before the password."""
+    return redaction.detail(error, [*_values_with_at(dsn), redaction.dsn_password(dsn)])
 
 
-def _hosts_with_at(dsn: str) -> list[str]:
-    """The host of the DSN and each host of its list that holds an `@`, the whole list first."""
+def _values_with_at(dsn: str) -> list[str]:
+    """Each parsed value of the DSN that holds an `@`, and each part of a comma list of them
+    that does, longest first."""
     try:
-        host = str(conninfo_to_dict(dsn).get("host") or "")
+        values = [str(value) for value in conninfo_to_dict(dsn).values()]
     except psycopg.ProgrammingError:
         return []
-    if "@" not in host:
-        return []
-    return [host, *(part for part in host.split(",") if "@" in part)]
+    found = {
+        part
+        for value in values
+        if "@" in value
+        for part in (value, *value.split(","))
+        if "@" in part
+    }
+    return sorted(found, key=len, reverse=True)

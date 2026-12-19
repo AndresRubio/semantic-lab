@@ -675,6 +675,10 @@ stayed outside git. A search of the traces and of the printed output for every p
 and DSN of `tests/stack.env` found none. The model and the tools have the limits of the unit: 10
 steps, temperature 0, seed 7, a window of 16,384 tokens and thinking off.
 
+The description of the graph tool that the model reads was reworded after these runs, and it now
+names SHOW, TERMINATE and the `\u` escape among what is refused, so the graph-profile runs saw
+the earlier wording, which named only CALL and LOAD CSV.
+
 | Model | Question | Profile | Outcome | Steps | Seconds | Largest prompt | The stored answer |
 |---|---|---|---|---|---|---|---|
 | `qwen2.5-coder:7b` | `metric-orders-by-segment-2024` | `sql` | answered | 3 | 16.0 | 1,438 | yes |
