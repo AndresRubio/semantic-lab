@@ -1,4 +1,5 @@
-"""What every tool shares: its type, its two failures and the cut of a result."""
+"""What every tool shares: its type, its two failures, the cut of a result and of a store's error
+text, and the check for half of a surrogate pair."""
 
 import json
 import re
@@ -15,11 +16,16 @@ MAX_CHARS = 6_000
 MAX_DEPTH = 20
 # Python refuses to print an int of more than 4,300 digits, and json.loads to read one.
 MAX_INT_BITS = 14_000
+MAX_SHOWN_CHARS = 60
+# A store's error text can quote the whole query or a value of it, so it is cut before the model
+# reads it.
+MAX_ERROR_CHARS = 500
+WHITESPACE = re.compile(r"\s+")
+# Half of a surrogate pair: no text in UTF-8 can carry one, so no request or message can send it.
+SURROGATE = re.compile(r"[\ud800-\udfff]")
 # The characters json.dumps leaves as they are that break a line or that UTF-8 cannot hold: the
 # line breaks of Unicode and the halves of a surrogate pair. Written as escapes, they keep the
 # text on one line that any encoding writes, and json.loads reads each one back.
-MAX_SHOWN_CHARS = 60
-WHITESPACE = re.compile(r"\s+")
 UNSAFE = re.compile(r"[\ud800-\udfff\x85\u2028\u2029]")
 
 
@@ -129,6 +135,18 @@ def cut_pieces(
         note = chars_note(count)
     tail = "" if note is None else f', "note": {dumps(note)}'
     return f"{head}{', '.join(kept[:count])}]{tail}}}", count, note is not None
+
+
+def cut_error(message: str) -> str:
+    """A store's error text cut at `MAX_ERROR_CHARS` characters, with `...` when it was cut."""
+    if len(message) <= MAX_ERROR_CHARS:
+        return message
+    return f"{message[:MAX_ERROR_CHARS]}..."
+
+
+def holds_surrogate(value: str) -> bool:
+    """Whether `value` holds half of a surrogate pair, which no text in UTF-8 can carry."""
+    return SURROGATE.search(value) is not None
 
 
 def text(body: str) -> ToolResult:

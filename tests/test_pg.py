@@ -80,3 +80,75 @@ def test_detail_blanks_the_password_of_the_dsn() -> None:
 def test_detail_of_an_unparsable_dsn_still_gives_the_line() -> None:
     error = psycopg.errors.UndefinedTable("relation does not exist")
     assert pg.detail(error, "not a dsn") == "UndefinedTable: relation does not exist"
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql://lab:hunter2@tailXw9@127.0.0.1:1/lab",
+        "postgresql://lab_reader:reader-pass@tailXw9@127.0.0.1:1/lab",
+    ],
+)
+def test_a_password_with_an_unescaped_at_sign_leaves_no_part_of_it_in_the_line(dsn: str) -> None:
+    with pytest.raises(pg.ConnectError) as raised:
+        pg.connect(dsn, timeout=2)
+
+    message = str(raised.value)
+    assert message.startswith("OperationalError: ")
+    assert "tailXw9" not in message
+    assert dsn.split(":")[2].split("@")[0] not in message
+
+
+def test_detail_blanks_a_host_that_holds_an_at_sign() -> None:
+    dsn = "postgresql://lab:first@tailXw9@127.0.0.1:1/lab"
+    error = psycopg.OperationalError("failed to resolve host 'tailXw9@127.0.0.1': no such name")
+
+    assert pg.detail(error, dsn) == "OperationalError: failed to resolve host '***': no such name"
+
+
+def test_detail_leaves_a_plain_host_in_the_line() -> None:
+    error = psycopg.OperationalError("connection to server at \"127.0.0.1\", port 1 failed")
+
+    assert "127.0.0.1" in pg.detail(error, DSN)
+
+
+@pytest.mark.parametrize(
+    ("message", "refused"),
+    [
+        (
+            'connection failed: connection to server at "127.0.0.1", port 5441 failed: FATAL:  '
+            'password authentication failed for user "lab_reader"',
+            True,
+        ),
+        (
+            'connection failed: connection to server at "127.0.0.1", port 5441 failed: FATAL:  '
+            'role "nobody" does not exist',
+            True,
+        ),
+        ("connection failed: fe_sendauth: no password supplied", True),
+        (
+            'connection failed: connection to server at "127.0.0.1", port 5441 failed: FATAL:  '
+            'database "nothing" does not exist',
+            False,
+        ),
+        ("connection failed: Connection refused", False),
+    ],
+)
+def test_connect_error_says_whether_the_server_refused_the_login(
+    monkeypatch: pytest.MonkeyPatch, message: str, refused: bool
+) -> None:
+    def fail(dsn: str, **kwargs: Any) -> None:
+        raise psycopg.OperationalError(message)
+
+    monkeypatch.setattr(psycopg, "connect", fail)
+    with pytest.raises(pg.ConnectError) as raised:
+        pg.connect(DSN)
+
+    assert raised.value.login_refused is refused
+
+
+def test_a_closed_port_is_no_refused_login() -> None:
+    with pytest.raises(pg.ConnectError) as raised:
+        pg.connect(DSN, timeout=2)
+
+    assert raised.value.login_refused is False

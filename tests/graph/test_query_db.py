@@ -67,7 +67,7 @@ def test_a_node_is_refused(driver: neo4j.Driver) -> None:
 
 def test_a_query_that_never_ends_is_stopped_by_the_timeout(driver: neo4j.Driver) -> None:
     started = time.monotonic()
-    with pytest.raises(query.QueryError):
+    with pytest.raises(query.QueryError, match=r"^the query ran past 1 s$"):
         query.read(
             driver,
             "UNWIND range(1, 100000) AS a UNWIND range(1, 100000) AS b RETURN count(*)",

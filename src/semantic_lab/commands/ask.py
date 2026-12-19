@@ -3,7 +3,6 @@ as it happens, and write the run's trace to a new file."""
 
 import argparse
 import os
-import re
 import sys
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
@@ -18,7 +17,7 @@ from semantic_lab import bolt, config, pg, redaction
 from semantic_lab.agent import answer, loop, ollama, profiles, trace
 from semantic_lab.agent.ollama import Ollama
 from semantic_lab.agent.profiles import PROFILES, Stores
-from semantic_lab.agent.tools.base import UNSAFE, ServiceFailure, dumps, one_line
+from semantic_lab.agent.tools.base import UNSAFE, WHITESPACE, ServiceFailure, dumps, one_line
 from semantic_lab.agent.trace import Event
 from semantic_lab.domain.errors import MappingError, OntologyError, TaxonomyError
 from semantic_lab.domain.graph import graph_schema
@@ -31,8 +30,10 @@ from semantic_lab.semantic.client import Cube
 
 TRACES = Path("traces")
 ARGUMENT_CHARS = 200
-WHITESPACE = re.compile(r"\s+")
 READER_HINT = "the seed command makes the reader role"
+# The run blanks each secret wherever it appears, so a short one such as `sql` would blank the
+# word in the prompt, the profile's name and the cells of an answer.
+MIN_SECRET_CHARS = 8
 
 
 class _Refused(Exception):
@@ -45,6 +46,13 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
         settings = config.load(env)
     except config.MissingSetting as missing:
         err.write(f"missing setting: {missing.name}\n")
+        return 2
+    short = short_secret(settings)
+    if short is not None:
+        err.write(
+            f"{short}: its secret is shorter than {MIN_SECRET_CHARS} characters, and the run "
+            "would blank every word that holds it\n"
+        )
         return 2
     path: Path = args.trace or TRACES / f"{datetime.now():%Y%m%d-%H%M%S}-{args.profile}.jsonl"
     if path.exists() or path.is_symlink():
@@ -131,6 +139,21 @@ def secrets(settings: config.Settings) -> tuple[str, ...]:
     return tuple(dict.fromkeys(secret for secret in found if secret))
 
 
+def short_secret(settings: config.Settings) -> str | None:
+    """The name of the first setting whose secret is shorter than `MIN_SECRET_CHARS`, or None.
+    A DSN with no password holds no secret, so it passes."""
+    held = (
+        ("SEMANTIC_LAB_POSTGRES_DSN", redaction.dsn_password(settings.postgres_dsn)),
+        ("SEMANTIC_LAB_POSTGRES_READER_DSN", redaction.dsn_password(settings.postgres_reader_dsn)),
+        ("SEMANTIC_LAB_NEO4J_PASSWORD", settings.neo4j_password),
+        ("SEMANTIC_LAB_CUBE_SECRET", settings.cube_secret),
+    )
+    for name, secret in held:
+        if secret and len(secret) < MIN_SECRET_CHARS:
+            return name
+    return None
+
+
 def _written_password(dsn: str) -> str:
     """The password of a URL DSN as it is written there, with its percent escapes, or ""."""
     if "://" not in dsn:
@@ -178,7 +201,8 @@ def _open(profile: str, directory: Path, settings: config.Settings, stack: ExitS
         try:
             connection = pg.connect(settings.postgres_reader_dsn)
         except pg.ConnectError as error:
-            raise _Refused(f"postgres: {error}; {READER_HINT}") from None
+            hint = f"; {READER_HINT}" if error.login_refused else ""
+            raise _Refused(f"postgres: {error}{hint}") from None
         stack.callback(connection.close)
         # Every transaction is read-only, so the reader cannot write what its grants allow.
         connection.read_only = True

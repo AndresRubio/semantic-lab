@@ -142,6 +142,18 @@ def test_a_query_cube_refuses_raises_query_error_on_one_line() -> None:
     assert str(raised.value) == "Error: Cube 'nothing' not found for path x"
 
 
+POSTGRES_DOWN = "Error: ResourceRequest timed out (postgres#default)"
+
+
+def test_a_timeout_of_cubes_pool_with_http_400_is_a_service_error_and_no_refused_query() -> None:
+    reply = httpx.Response(400, json={"error": POSTGRES_DOWN})
+
+    with pytest.raises(ServiceError) as raised:
+        _cube(lambda request: reply).load(QUERY)
+
+    assert str(raised.value) == f"load: HTTP 400: {POSTGRES_DOWN}"
+
+
 HIDDEN_MEMBER = (
     "Error: You requested hidden member: 'lots.code'. Please make it visible using "
     "`public: true`.\nPlease note primaryKey fields are `public: false` by default: "

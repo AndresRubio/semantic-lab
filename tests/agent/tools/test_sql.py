@@ -62,6 +62,16 @@ class FakeCursor:
         return [next(connection.rows)] if connection.has_next() else []
 
 
+class FakeInfo:
+    """The parameters the server reported when the connection opened."""
+
+    def __init__(self) -> None:
+        self.status = {"is_superuser": "off"}
+
+    def parameter_status(self, name: str) -> str | None:
+        return self.status.get(name)
+
+
 class FakeConnection:
     """What `read` asks of a psycopg connection, with a clock that each fetch moves on."""
 
@@ -74,6 +84,7 @@ class FakeConnection:
     ) -> None:
         self.read_only: bool | None = True
         self.autocommit = False
+        self.info = FakeInfo()
         self.closed = False
         self.broken = False
         self.columns = columns
@@ -191,6 +202,17 @@ def test_a_connection_in_autocommit_is_refused_before_any_statement() -> None:
     with pytest.raises(ServiceFailure, match="the connection is not read-only"):
         run(connection)
 
+    assert connection.events == []
+
+
+def test_a_connection_whose_role_is_a_superuser_is_refused_before_any_statement() -> None:
+    connection = FakeConnection([(1,)])
+    connection.info.status["is_superuser"] = "on"
+
+    with pytest.raises(ServiceFailure) as caught:
+        run(connection)
+
+    assert str(caught.value) == "postgres: the connection's role is a superuser"
     assert connection.events == []
 
 

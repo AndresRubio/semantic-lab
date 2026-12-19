@@ -205,6 +205,9 @@ class _Session:
                 return _Attempt(rows=len(accepted.rows), answer=accepted)
         except ToolError as error:
             return self.refused(error)
+        except Exception as error:  # a bug in the lookup or in the check of the answer
+            detail = f"{one_line(call.tool)}: failed with {type(error).__name__}"
+            return _Attempt(error=detail, failure=detail, raised=error)
         before = self.clock()
         try:
             output = tool.run(self.arguments_of(call))

@@ -5,7 +5,6 @@ a read transaction would let through, and this module sorts what is left into th
 tool has.
 """
 
-import re
 from collections.abc import Mapping
 
 import neo4j
@@ -19,6 +18,8 @@ from semantic_lab.agent.tools.base import (
     ToolError,
     ToolResult,
     check_names,
+    cut_error,
+    holds_surrogate,
     table,
     text,
 )
@@ -31,10 +32,6 @@ from semantic_lab.domain.graph import (
     NodeType,
 )
 from semantic_lab.graph.query import QueryError, read
-
-# A refusal of the server can hold the query it refuses, so it is cut before the model reads it.
-MAX_REFUSAL_CHARS = 500
-SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 SCHEMA = ToolSpec(
     name="graph_schema",
@@ -49,7 +46,8 @@ QUERY = ToolSpec(
     name="graph_query",
     description=(
         "Run one read-only Cypher query on the knowledge graph and get rows. "
-        "Return properties, never whole nodes. CALL and LOAD CSV are refused."
+        "Return properties, never whole nodes. Refused anywhere in the text, strings included: "
+        "the words CALL, LOAD, SHOW and TERMINATE, and a \\u escape."
     ),
     parameters={
         "type": "object",
@@ -111,12 +109,12 @@ def _query(driver: neo4j.Driver, arguments: Mapping[str, object]) -> ToolResult:
     cypher = arguments["cypher"]
     if not isinstance(cypher, str):
         raise ToolError("cypher must be a text")
-    if SURROGATE.search(cypher):  # no message in UTF-8 can carry one, and the driver cannot send it
+    if holds_surrogate(cypher):  # no message in UTF-8 can carry one, and the driver cannot send it
         raise ToolError("cypher holds a character no text can hold")
     try:
         result = read(driver, cypher, limit=MAX_ROWS)
     except QueryError as error:
-        raise ToolError(_cut(str(error))) from None
+        raise ToolError(cut_error(str(error))) from None
     except BrokenRecordError:  # the server is fine: a date past the years the driver holds
         raise ToolError(
             "a value in the result cannot be read, such as a date before year 1 or after 9999"
@@ -127,10 +125,3 @@ def _query(driver: neo4j.Driver, arguments: Mapping[str, object]) -> ToolResult:
     except RecursionError:  # the driver unpacks a value inside a value one call at a time
         raise ToolError("a value in the result holds lists or maps nested too deep") from None
     return table(result.columns, result.rows, more=result.more)
-
-
-def _cut(refusal: str) -> str:
-    """A refusal of the server can quote the whole query, so it is cut before the model reads it."""
-    if len(refusal) <= MAX_REFUSAL_CHARS:
-        return refusal
-    return f"{refusal[:MAX_REFUSAL_CHARS]}..."

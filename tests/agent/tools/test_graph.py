@@ -114,7 +114,8 @@ def test_the_two_specs_are_the_ones_of_the_design() -> None:
     }
     assert QUERY.description == (
         "Run one read-only Cypher query on the knowledge graph and get rows. "
-        "Return properties, never whole nodes. CALL and LOAD CSV are refused."
+        "Return properties, never whole nodes. Refused anywhere in the text, strings included: "
+        "the words CALL, LOAD, SHOW and TERMINATE, and a \\u escape."
     )
     assert SCHEMA.description == (
         "List the node labels of the knowledge graph in Neo4j with their properties, and its "

@@ -297,6 +297,57 @@ def test_a_missing_setting_exits_2(wiring: Wiring, tmp_path: Path) -> None:
     assert not (tmp_path / "t.jsonl").exists()
 
 
+@pytest.mark.parametrize(
+    ("name", "value", "secret"),
+    [
+        ("SEMANTIC_LAB_POSTGRES_DSN", "postgresql://lab:sql@127.0.0.1:5441/lab", "sql"),
+        (
+            "SEMANTIC_LAB_POSTGRES_READER_DSN",
+            "host=127.0.0.1 port=5441 dbname=lab user=lab_reader password=cafe",
+            "cafe",
+        ),
+        ("SEMANTIC_LAB_POSTGRES_READER_DSN", "postgresql://r:a%40b@127.0.0.1:5441/lab", "a@b"),
+        ("SEMANTIC_LAB_NEO4J_PASSWORD", "graph12", "graph12"),
+        ("SEMANTIC_LAB_CUBE_SECRET", "cube", "cube"),
+    ],
+)
+def test_a_secret_shorter_than_8_characters_exits_2_before_anything_is_opened(
+    wiring: Wiring, tmp_path: Path, name: str, value: str, secret: str
+) -> None:
+    env = stack_env()
+    env[name] = value
+
+    code, lines, err = run(
+        "--profile", "full+sql", "--trace", str(tmp_path / "t.jsonl"), QUESTION, env=env
+    )
+
+    assert (code, lines) == (2, [])
+    assert err == (
+        f"{name}: its secret is shorter than 8 characters, and the run would blank every "
+        "word that holds it\n"
+    )
+    assert secret not in err.removeprefix(name)
+    assert (wiring.cubes, wiring.models) == ([], [])
+    assert not (tmp_path / "t.jsonl").exists()
+
+
+def test_a_secret_of_8_characters_and_a_dsn_with_no_password_are_accepted(
+    wiring: Wiring, tmp_path: Path
+) -> None:
+    env = stack_env()
+    env["SEMANTIC_LAB_CUBE_SECRET"] = "x" * 8
+    env["SEMANTIC_LAB_POSTGRES_READER_DSN"] = "postgresql://lab_reader@127.0.0.1:5441/lab"
+    wiring.replies += [FINAL]
+
+    code, _, _ = run("--profile", "cube", "--trace", str(tmp_path / "t.jsonl"), QUESTION, env=env)
+
+    assert code == 0
+
+
+def test_every_secret_of_the_test_stack_is_long_enough() -> None:
+    assert ask.short_secret(config.load(stack_env())) is None
+
+
 def test_the_default_trace_is_a_new_file_under_traces(
     wiring: Wiring, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -314,7 +365,7 @@ def test_the_default_trace_is_a_new_file_under_traces(
     assert lines[-1] == f"trace: {Path('traces') / found[0].name}"
 
 
-def test_a_reader_that_cannot_connect_names_the_seed_command(
+def test_a_reader_on_a_closed_port_is_one_line_with_no_hint_about_the_seed_command(
     monkeypatch: pytest.MonkeyPatch, wiring: Wiring, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(pg, "connect", REAL_PG_CONNECT)
@@ -329,10 +380,44 @@ def test_a_reader_that_cannot_connect_names_the_seed_command(
     assert (code, lines) == (1, [])
     assert len(err.splitlines()) == 1
     assert err.startswith("postgres: ")
-    assert err.endswith("; the seed command makes the reader role\n")
+    assert "seed command" not in err
     assert password not in err
     assert wiring.models == []
     assert not (tmp_path / "t.jsonl").exists()
+
+
+def test_a_reader_the_server_refuses_names_the_seed_command(
+    monkeypatch: pytest.MonkeyPatch, wiring: Wiring, tmp_path: Path
+) -> None:
+    def refuse(dsn: str) -> None:
+        raise pg.ConnectError("OperationalError: password authentication failed", login_refused=True)
+
+    monkeypatch.setattr(pg, "connect", refuse)
+
+    code, lines, err = run("--profile", "sql", "--trace", str(tmp_path / "t.jsonl"), QUESTION)
+
+    assert (code, lines) == (1, [])
+    assert err == (
+        "postgres: OperationalError: password authentication failed; "
+        "the seed command makes the reader role\n"
+    )
+
+
+def test_a_reader_password_with_an_unescaped_at_sign_leaves_no_part_of_it_in_the_line(
+    monkeypatch: pytest.MonkeyPatch, wiring: Wiring, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(pg, "connect", REAL_PG_CONNECT)
+    env = stack_env()
+    env["SEMANTIC_LAB_POSTGRES_READER_DSN"] = (
+        "postgresql://lab_reader:reader-head@tailXw9@127.0.0.1:1/lab"
+    )
+
+    code, _, err = run("--profile", "sql", "--trace", str(tmp_path / "t.jsonl"), QUESTION, env=env)
+
+    assert code == 1
+    assert err.startswith("postgres: OperationalError: ")
+    assert "reader-head" not in err
+    assert "tailXw9" not in err
 
 
 def test_neo4j_that_cannot_connect_ends_before_the_model_is_asked(

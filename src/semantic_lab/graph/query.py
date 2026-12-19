@@ -10,6 +10,9 @@ from neo4j.exceptions import Neo4jError
 from neo4j.time import Date
 
 READ_TIMEOUT_SECONDS = 30.0
+# What Neo4j answers when the timeout stops a read (measured on the test stack). Its own text asks
+# the client to retry, which invites a model to send the same query again.
+TIMEOUT_CODE = "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
 
 # A read transaction does not stop a procedure call or a file load: `CALL dbms.listConfig()` and
 # `LOAD CSV FROM 'http://...'` both run in one. Neo4j also decodes `\uXXXX` before it parses, so
@@ -63,9 +66,11 @@ def read(
     The timeout must sit on the work function: `Session.run` takes no timeout, and a `timeout`
     keyword there becomes a query parameter.
 
-    A query the server refuses or stops raises `QueryError`. Any other driver error, such as a
-    lost connection (`ServiceUnavailable`), passes through as the driver raised it. Its message
-    is the driver's own and can hold a credential, so a caller redacts it with `bolt.detail`.
+    A query the server refuses or stops raises `QueryError`, and one the timeout stopped says
+    `the query ran past <timeout> s` in place of the server's text. Any other driver error, such
+    as a lost connection (`ServiceUnavailable`), passes through as the driver raised it. Its
+    message is the driver's own and can hold a credential, so a caller redacts it with
+    `bolt.detail`.
     """
 
     reason = refusal(cypher)
@@ -98,6 +103,8 @@ def read(
         with driver.session() as session:
             return session.execute_read(work)
     except Neo4jError as error:
+        if error.code == TIMEOUT_CODE:
+            raise QueryError(f"the query ran past {timeout:g} s") from None
         first = (error.message or "").splitlines()
         raise QueryError(
             f"{type(error).__name__}: {first[0]}" if first else type(error).__name__

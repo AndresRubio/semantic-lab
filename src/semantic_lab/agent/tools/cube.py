@@ -14,11 +14,14 @@ from semantic_lab.agent.model import ToolSpec
 from semantic_lab.agent.tools.base import (
     MAX_INT_BITS,
     MAX_ROWS,
+    WHITESPACE,
     ServiceFailure,
     Tool,
     ToolError,
     ToolResult,
     check_names,
+    cut_error,
+    holds_surrogate,
     one_line,
     table,
     text,
@@ -89,11 +92,7 @@ QUERY = ToolSpec(
 
 # One more row than the tool shows, so a result with more rows than that is known by its count.
 FETCH_LIMIT = MAX_ROWS + 1
-# A refusal of Cube can hold the SQL of the query, so it is cut before the model reads it.
-MAX_REFUSAL_CHARS = 500
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")  # \d would take the digits of every script
-WHITESPACE = re.compile(r"\s+")
-SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 OPERATOR_LIST = "equals, notEquals, contains, notContains, gt, gte, lt and lte"
 MEMBER_NAME = "a member name, written view.name, as in sales.revenue"
@@ -196,7 +195,8 @@ def _query(cube: Cube, catalog: Catalog, arguments: Mapping[str, object]) -> Too
     try:
         records = cube.load(query).rows
     except QueryError as error:
-        raise ToolError(f"Cube refused the query: {_cut(str(error))}") from error
+        # A refusal of Cube can hold the SQL of the query.
+        raise ToolError(f"Cube refused the query: {cut_error(str(error))}") from error
     except ServiceError as error:
         raise ServiceFailure("cube", str(error)) from error
     columns = [*dimensions, *measures]
@@ -270,7 +270,7 @@ def _value(member: str, value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, str):
-        if SURROGATE.search(value):  # no request body in UTF-8 can carry one
+        if holds_surrogate(value):  # no request body in UTF-8 can carry one
             raise ToolError(
                 f"the filter on {member} has a value with a character no text can hold"
             )
@@ -361,9 +361,3 @@ def _member_of(value: object, what: str) -> str:
     if not isinstance(value, str):
         raise ToolError(f"{what} must be {MEMBER_NAME}")
     return value
-
-
-def _cut(refusal: str) -> str:
-    if len(refusal) <= MAX_REFUSAL_CHARS:
-        return refusal
-    return f"{refusal[:MAX_REFUSAL_CHARS]}..."

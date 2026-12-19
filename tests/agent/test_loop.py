@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from semantic_lab.agent import answer
+from semantic_lab.agent import answer, loop
 from semantic_lab.agent.loop import STEP_LIMIT, Run, run
 from semantic_lab.agent.model import (
     Call,
@@ -562,6 +562,51 @@ def test_a_tool_that_raises_something_else_closes_the_trace_and_lets_the_excepti
     assert events[-1]["steps"] == 1
     assert "hunter2" not in json.dumps(events)
     assert "connection to" not in json.dumps(events)
+
+
+def raising(error: Exception) -> Callable[..., object]:
+    def fail(*args: object) -> object:
+        raise error
+
+    return fail
+
+
+@pytest.mark.parametrize(
+    ("target", "name", "reply"),
+    [
+        (answer, "check", FINAL),
+        (loop._Session, "resolve", call("cube_query")),
+    ],
+)
+def test_an_answer_check_or_a_lookup_that_raises_something_else_closes_the_trace(
+    monkeypatch: pytest.MonkeyPatch, target: object, name: str, reply: Reply
+) -> None:
+    boom = RuntimeError("password hunter2 in the message")
+    monkeypatch.setattr(target, name, raising(boom))
+    model = ScriptedModel([reply, FINAL])
+    events: list[dict[str, object]] = []
+
+    with pytest.raises(RuntimeError) as caught:
+        run(
+            model,
+            "cube",
+            [Fake("cube_query", [result("x")]).tool()],
+            "q",
+            emit=events.append,
+            clock=ticking(),
+        )
+
+    assert caught.value is boom
+    assert kinds(events) == ["start", "call", "end"]
+    assert reply.call is not None
+    detail = f"{reply.call.tool}: failed with RuntimeError"
+    assert events[1]["ok"] is False
+    assert events[1]["error"] == detail
+    assert events[-1]["outcome"] == "service_error"
+    assert events[-1]["detail"] == detail
+    assert events[-1]["steps"] == 1
+    assert "hunter2" not in json.dumps(events)
+    assert len(model.seen) == 1
 
 
 def test_a_tool_that_raises_something_else_runs_no_more_steps() -> None:

@@ -705,8 +705,9 @@ Unit 6 settled these as follows:
     result, never its rows, and the rows of the final answer.
 15. The baseline goes through the agent's pieces and stays. Its request goes through
     `agent.ollama.chat`, its query through `agent.tools.sql.read`, and it connects as the reader
-    role. Its figure is the one the `sql` profile is held against, and the 18 development
-    questions have no baseline run yet.
+    role. Its figure is the one the `sql` profile is held against. The 18 development questions
+    have no kept baseline run yet: the run of `qwen2.5-coder:3b` on 2026-12-19 that the measured
+    facts describe left no file.
 16. The JSON form of a value moved from `evals/questions.py` to `domain/values.py`. The tools and
     the stored answers share it, `agent/` may not import `evals/`, and unit 7's runner in
     `evals/` will import `agent/`.

@@ -502,8 +502,10 @@ Facts about the server that the design had left open. They come from a spike on 
 - `session.execute_read` with `unit_of_work(timeout=2)` stopped a cartesian product after about 3
   s with `Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration` and left no query
   running. `test_a_query_that_never_ends_is_stopped_by_the_timeout` holds that `read` stops a
-  query that never ends. `Session.run(query, parameters, timeout=2)` sets no timeout, because the
-  keyword becomes a query parameter, and no test holds that.
+  query that never ends. Neo4j's text for that code asks the client to retry the operation in a
+  new transaction, so since 2026-12-19 `read` gives `the query ran past <timeout> s` in its
+  place, and the same test holds that text. `Session.run(query, parameters, timeout=2)` sets no
+  timeout, because the keyword becomes a query parameter, and no test holds that.
 - Without the constraints the same load took 484 s in the spike, of which `CONTAINS` took 478 s,
   against 2.8 to 6.9 s over six runs with them. The constraint's index is what makes the `MATCH` on
   `code` fast. That figure came from a script that is not in the repository, and the rebuild has
@@ -708,7 +710,10 @@ What the traces show, read run by run:
   `[["168996"]]`. The tool refused the text, and the model sent the same call again and a third
   time, which ends the run. So the rule that keeps a text out of a numeric column turned a right
   query into no answer. No stored answer has such a text, and the model did not change the
-  call when told to write the number without quotes.
+  call when told to write the number without quotes. The reviewer tried two other wordings of
+  that error from a scratch script that was not kept, one naming the corrected value and one
+  handing over the corrected rows, and `gemma4:latest` sent the identical call three times under
+  each.
 - `gemma4:latest` on `mixed-revenue-of-recalled-lots` read the two recalled lots from the graph
   and then sent one Cube query with two `equals` filters on the same dimension, one lot each.
   Cube returned no rows and the model answered `[]`. Its first Cube query had named a member of
@@ -724,6 +729,24 @@ What the traces show, read run by run:
   out. For `mixed-revenue-of-recalled-lots` it answered one row holding the two column names.
 - The Neo4j driver printed a notification on stderr for the unknown relationship type, outside
   the run's own lines. It holds no credential.
+
+Three facts of the same day, each from a scratch script that was not kept. The first two were
+measured on the test stack, and the third needs no server:
+
+- Postgres reports `is_superuser` when a connection opens: `on` for the owner `lab` and `off` for
+  `lab_reader`. `agent.tools.sql.read` refuses a connection that reports `on` before any
+  statement, and `test_a_connection_as_the_owner_is_refused_with_no_credential_in_the_text` in
+  `tests/agent/tools/test_sql_db.py` holds that for the owner's DSN.
+- A connection that fails at login has no SQLSTATE in psycopg 3.3.9, and its `used_password` is
+  true for a missing database as well as for a wrong password. Under SCRAM a role that does not
+  exist gets the same `password authentication failed for user` text as a wrong password, and a
+  missing database gets `database "..." does not exist`. So `pg.connect` tells a refused login
+  by that text, and the `ask` command adds its hint about the seed command to that one alone.
+  `test_a_reader_the_server_refuses_names_the_seed_command` in `tests/commands/test_ask_db.py`
+  holds the wrong password and the missing role.
+- A password with an `@` that the DSN does not escape ends at that `@`, and the driver takes
+  the rest as the start of the host: `failed to resolve host 'tailXw9@127.0.0.1'`. `pg.detail`
+  blanks a host that holds an `@`, and `tests/test_pg.py` holds that offline.
 
 Not run again here: the figures of the reply-form table of the spike (the form of the call for
 two sizes of `qwen2.5-coder` and `gemma4:latest`, 8 cases each). Their scratch loop was not
@@ -794,10 +817,18 @@ Cube:
   three tries. Not kept.
 - With Postgres stopped, a Cube query that was not in its cache got `Continue wait` for 10 s and
   then HTTP 400 with `ResourceRequest timed out (postgres#default)`, and `/meta` still answered
-  HTTP 200. Not kept. On 2026-12-18 the `ask` command met the same answer: the client reads every
-  HTTP 400 with an error text as a refused query, so the run went on at more than 40 s a step
-  until its step limit and did not end as `service_error`. That is a known fault, listed with the
-  other parked findings of the unit.
+  HTTP 200. Not kept. On 2026-12-18 the `ask` command met the same answer. The client of that day
+  read every HTTP 400 with an error text as a refused query, so the run went on at more than 40 s
+  a step until its step limit and did not end as `service_error`. Since 2026-12-19 the client
+  reads an HTTP 400 whose error starts `Error: ResourceRequest timed out` as Cube's own failure.
+  That day, on a test stack seeded and then left with Postgres stopped, one `cube_query` through
+  the tool ended after 42.2 s with the `ServiceFailure`
+  `cube: load: HTTP 400: Error: ResourceRequest timed out (postgres#default)`, which ends a run
+  as `service_error`. That probe ran from a scratch script that was not kept.
+  `test_a_timeout_of_cubes_pool_with_http_400_is_a_service_error_and_no_refused_query` in
+  `tests/semantic/test_client.py` and
+  `test_a_store_behind_cube_that_does_not_answer_is_a_service_failure` in
+  `tests/agent/tools/test_cube.py` hold it offline.
 
 Neo4j:
 

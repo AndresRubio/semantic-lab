@@ -361,6 +361,22 @@ def test_a_connection_in_autocommit_is_refused_before_any_statement(seeded: Sett
             sql_tools.read(other, "select 1")
 
 
+def test_a_connection_as_the_owner_is_refused_with_no_credential_in_the_text(
+    seeded: Settings,
+) -> None:
+    with pg.connect(seeded.postgres_dsn) as as_owner:
+        as_owner.read_only = True
+        with pytest.raises(ServiceFailure) as caught:
+            sql_tools.read(as_owner, "select 1")
+        assert as_owner.info.transaction_status == TransactionStatus.IDLE
+
+    message = str(caught.value)
+    assert message == "postgres: the connection's role is a superuser"
+    password = str(conninfo_to_dict(seeded.postgres_dsn)["password"])
+    for secret in (seeded.postgres_dsn, password):
+        assert secret not in message
+
+
 def test_nan_infinity_and_an_interval_come_as_three_texts_and_the_text_is_strict_json(
     tools: tuple[Tool, Tool],
 ) -> None:

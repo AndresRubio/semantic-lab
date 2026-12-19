@@ -2,6 +2,7 @@ from datetime import date
 
 import neo4j
 import pytest
+from neo4j.exceptions import Neo4jError
 from neo4j.time import Date, DateTime
 
 from semantic_lab.graph import query
@@ -252,3 +253,56 @@ def test_a_column_name_with_a_line_break_keeps_the_error_on_one_line() -> None:
         query._plain("a\nb\r\nc\u2028d", DateTime(2025, 3, 18, 1, 2, 3))
 
     assert str(raised.value) == "column a b c d holds a DateTime: return its properties"
+
+
+class _FailingSession:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def __enter__(self) -> "_FailingSession":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def execute_read(self, work: object) -> object:
+        raise self.error
+
+
+class _FailingDriver:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def session(self) -> _FailingSession:
+        return _FailingSession(self.error)
+
+
+RETRY_TEXT = (
+    "The transaction has been terminated. Retry your operation in a new transaction, and you "
+    "should see a successful result. The transaction has not completed within the timeout."
+)
+
+
+def test_a_query_the_timeout_stopped_says_how_long_it_ran_and_not_to_retry() -> None:
+    error = Neo4jError._hydrate_neo4j(
+        code="Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration",
+        message=RETRY_TEXT,
+    )
+    driver: neo4j.Driver = _FailingDriver(error)  # type: ignore[assignment]
+
+    with pytest.raises(query.QueryError) as raised:
+        query.read(driver, "RETURN 1", timeout=2.5)
+
+    assert str(raised.value) == "the query ran past 2.5 s"
+
+
+def test_another_refusal_of_the_server_keeps_its_class_and_first_line() -> None:
+    error = Neo4jError._hydrate_neo4j(
+        code="Neo.ClientError.Statement.SyntaxError", message="Invalid input 'X'\nat line 1"
+    )
+    driver: neo4j.Driver = _FailingDriver(error)  # type: ignore[assignment]
+
+    with pytest.raises(query.QueryError) as raised:
+        query.read(driver, "X")
+
+    assert str(raised.value) == "CypherSyntaxError: Invalid input 'X'"

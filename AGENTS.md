@@ -60,9 +60,17 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   `--columns a,b` names the columns of the answer in order, which the model is told and the
   answer's width is held to. `--max-steps` sets the most tool calls of a run and defaults to 10.
   `--ontology-dir` changes the folder of the taxonomies, the ontology and the mapping. The
-  question is typed as it is. Each call prints one line, such as `1  cube_meta {}  ok  4584
-  chars  model 1.2s  tool 0.1s`, with a count such as `5 rows` in place of the characters when
-  the result has rows, followed by `, cut` when a tool cut it. A run that ends in an answer prints
+  question is typed as it is. The run blanks every password and secret of the settings wherever
+  it appears, so before it opens anything the command refuses a setting whose secret is shorter
+  than 8 characters, with one line that names the setting and none of its value. An empty DSN
+  password holds no secret and passes. A reader role the server refuses, for a wrong password or
+  a role that does not exist, gets one line that ends with the hint that the seed command makes
+  the role, and any other failure to connect gets the line alone. The SQL tools refuse a
+  connection whose role is a superuser, so a reader DSN that names one, such as the owner `lab`
+  that the Postgres container makes, ends the run as `service_error` at the first `sql_query`.
+  Each call prints one line, such as `1  cube_meta {}  ok  4584 chars  model 1.2s  tool 0.1s`,
+  with a count such as `5 rows` in place of the characters when the result has rows, followed by
+  `, cut` when a tool cut it. A run that ends in an answer prints
   `answered in 3 steps, 17.2s`, one JSON line for each row, the model's one-sentence
   explanation and the trace path. Any other outcome (`step_limit`, `no_call`,
   `repeated_call`, `context_full`, `model_error` or `service_error`) prints
@@ -73,7 +81,8 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   leaves the model in Ollama's memory until Ollama's own keep-alive ends. It exits 0 for an
   answer and 1 for every other outcome, for a store, a file or Ollama that fails before the run
   with one line on stderr, for an exception no tool or model expected and for an interrupt, and
-  2 for a bad argument, a missing setting or a trace path that exists.
+  2 for a bad argument, a missing setting, a secret shorter than 8 characters or a trace path
+  that exists.
 - `uv run --env-file .env python -m semantic_lab.commands.questions` [read-only]: runs the
   reference SQL of each question in `questions/` in a read-only transaction and prints `ok`,
   `DRIFT`, `MISSING` or `ERROR` for each. A question with a `cypher` field, the nine path
@@ -140,9 +149,11 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
   the password hashes and the server's files and writes nothing, and it reads the 17 tables
   whole, so a file of runs holds rows of the data: run it against a throwaway stack only and
   read a file of runs before committing it. A result of more than 200 rows or 6,000 characters
-  is a `wrong_rows` run with no rows. It writes one line for each run to the `--out` file,
-  which must not exist, and prints one line for each model at the end. `--reply json` takes the
-  query through Ollama's structured output where `fenced` takes it from a ```` ```sql ```` block.
+  is a `wrong_rows` run with no rows. A reader DSN whose role is a superuser makes every run an
+  `sql_error` with `postgres: the connection's role is a superuser`. It writes one line for each
+  run to the `--out` file, which must not exist, and prints one line for each model at the end.
+  `--reply json` takes the query through Ollama's structured output where `fenced` takes it from
+  a ```` ```sql ```` block.
   It never asks the held-out questions, and `--questions-dir` changes the folder of the
   question files. Each model is asked to leave Ollama's memory when its questions are asked.
   A run that is cut short still prints the line of each model asked, marked `cut short`, and
@@ -184,7 +195,10 @@ the functions granted to `public` and read the catalogs, where it sees the names
 and no password hash. A grant someone adds by hand outside the 17 tables stays, because the
 rebuild does not revoke it. Outside a read-only transaction the role can also change its own
 password and settings, create temporary tables and create large objects, so the SQL tool keeps
-every statement in a read-only transaction and refuses a connection that is not read-only.
+every statement in a read-only transaction and refuses a connection that is not read-only. It
+also refuses a connection whose role is a superuser, which a read-only transaction does not
+keep from the password hashes and the server's files. Postgres reports `is_superuser` when the
+connection opens, so that check sends no statement.
 
 ## Architecture
 
@@ -214,7 +228,8 @@ src/semantic_lab/
   semantic/        client.py (Cube: the one module that speaks to Cube's API), model.py (reads
                    cube/model/ into a SemanticModel) and token.py (the signed token Cube expects)
   graph/           query.py (read: Cypher in a read transaction with a timeout and a row limit,
-                   after the refusal of CALL, LOAD, SHOW, TERMINATE and `\u`), statements.py (the
+                   after the refusal of CALL, LOAD, SHOW, TERMINATE and `\u`, and a query the
+                   timeout stopped said as `the query ran past <timeout> s`), statements.py (the
                    Cypher texts, the ten constraints and the counts a load must hold), source.py
                    (the rows read back from Postgres) and project.py (the rebuild)
   agent/           model.py (the model interface: it is asked for its next tool call), loop.py (the
@@ -223,7 +238,8 @@ src/semantic_lab/
                    JSON lines), ollama.py (the one provider, through Ollama's structured output),
                    profiles.py (the six sets of tools) and tools/, one module for each store:
                    taxonomy.py, cube.py, graph.py and sql.py, with base.py (the tool type, its two
-                   failures and the cut of a result)
+                   failures, the cut of a result and of a store's error text, and the check for
+                   half of a surrogate pair)
   commands/        smoke.py, seed.py, questions.py, ontology.py, graph.py, ask.py
 tests/             mirrors src/, plus guards/ (repository checks), support/ (scripted.py, a model
                    that replays a script, the baseline and the mutation tools) and stack.env

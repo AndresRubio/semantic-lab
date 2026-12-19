@@ -5,6 +5,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from psycopg.conninfo import make_conninfo
+
 from semantic_lab.commands import ask
 from semantic_lab.config import Settings
 from semantic_lab.evals import questions, scorer
@@ -83,3 +85,23 @@ def test_a_run_under_full_sql_reaches_every_store(
     expected = questions.read_expected(QUESTIONS / "expected", FRUITY)
     assert events[-1]["outcome"] == "answered"
     assert scorer.is_correct(question(FRUITY), expected, events[-1]["rows"])
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"password": "not-the-reader-password"}, {"user": "nobody_here", "password": "nobody-pass-1"}],
+)
+def test_a_reader_the_server_refuses_names_the_seed_command(
+    seeded: Settings, tmp_path: Path, changes: dict[str, str]
+) -> None:
+    env = envfile.read(STACK_ENV)
+    env["SEMANTIC_LAB_POSTGRES_READER_DSN"] = make_conninfo(seeded.postgres_reader_dsn, **changes)
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["--profile", "sql", "--trace", str(tmp_path / "t.jsonl"), "How many lots?"]
+
+    code = ask.main(argv, env, out, err)
+
+    assert (code, out.getvalue()) == (1, "")
+    assert err.getvalue().startswith("postgres: OperationalError: ")
+    assert err.getvalue().endswith("; the seed command makes the reader role\n")
+    assert changes["password"] not in err.getvalue()

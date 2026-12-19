@@ -768,6 +768,16 @@ def test_a_load_that_fails_is_a_service_failure_whose_text_starts_with_cube() ->
     assert caught.value.service == "cube"
 
 
+def test_a_store_behind_cube_that_does_not_answer_is_a_service_failure() -> None:
+    error = "Error: ResourceRequest timed out (postgres#default)"
+    _, (_, query) = build(load_status=400, load_body={"error": error})
+
+    with pytest.raises(ServiceFailure) as caught:
+        query.run(REVENUE)
+
+    assert str(caught.value) == f"cube: load: HTTP 400: {error}"
+
+
 def test_the_secret_of_the_cube_stays_out_of_a_refusal() -> None:
     _, (_, query) = build(load_status=400, load_body={"error": "Error: bad secret here"})
 

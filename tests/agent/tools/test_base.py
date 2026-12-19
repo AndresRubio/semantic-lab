@@ -101,7 +101,8 @@ def test_the_kept_rows_are_the_most_that_fit() -> None:
     kept = result.rows
     assert kept is not None
     one_more = base.table(["c"], [["x" * 200] for _ in range(kept + 1)])
-    assert len(one_more.text) > MAX_CHARS or one_more.rows == kept
+    # One row more than were kept does not fit either, so that table is cut back to the same rows.
+    assert (one_more.rows, one_more.cut) == (kept, True)
 
 
 def test_one_cell_of_400000_characters_leaves_no_rows() -> None:
@@ -443,3 +444,14 @@ def test_cut_pieces_keeps_the_most_that_fit_when_both_limits_apply() -> None:
 def test_cut_pieces_with_a_head_larger_than_the_limit_says_so() -> None:
     with pytest.raises(ToolError, match="more than 6000"):
         base.cut_pieces("[" + "c" * 7_000, ['"a"'], "rows")
+
+
+def test_an_error_text_of_500_characters_is_kept_and_a_longer_one_is_cut_at_500() -> None:
+    assert base.MAX_ERROR_CHARS == 500
+    assert base.cut_error("x" * 500) == "x" * 500
+    assert base.cut_error("x" * 501) == "x" * 500 + "..."
+
+
+@pytest.mark.parametrize(("text", "holds"), [("a\ud800b", True), ("a\udfffb", True), ("é😀", False)])
+def test_holds_surrogate_finds_half_of_a_pair_and_nothing_else(text: str, holds: bool) -> None:
+    assert base.holds_surrogate(text) is holds

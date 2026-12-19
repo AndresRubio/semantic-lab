@@ -6,7 +6,6 @@ read-only transaction: outside one, that role can still change its own password,
 table and create a large object.
 """
 
-import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -24,7 +23,9 @@ from semantic_lab.agent.tools.base import (
     ToolError,
     ToolResult,
     check_names,
+    cut_error,
     dumps,
+    holds_surrogate,
     shown,
     table,
     text,
@@ -32,14 +33,10 @@ from semantic_lab.agent.tools.base import (
 from semantic_lab.domain.values import json_safe
 
 BUDGET_SECONDS = 30.0
-# A refusal of the server can quote the query or a value of it, so it is cut before the model
-# reads it.
-MAX_ERROR_CHARS = 500
 CURSOR = "answer"
 # `pg_cancel_backend(pg_backend_pid())` cancels a query too, and the budget did not end that one.
 TIMEOUT_REASON = "statement timeout"
 _LOST = "the connection was lost"
-SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 SCHEMA = ToolSpec(
     name="sql_schema",
@@ -84,14 +81,19 @@ def read(
     statement, which Postgres refuses when it holds two commands. So the `commit` of
     `select 1; commit` never runs, and no code here looks for a second statement.
 
-    A connection that is not read-only is refused before any statement. A `psycopg.Error` on a
-    connection that is still open is a `ToolError`, and one that leaves it closed is a
-    `ServiceFailure`. The transaction is rolled back either way while the connection is open.
+    A connection that is not read-only is refused before any statement. So is one whose role is
+    a superuser, because a read-only transaction still lets a superuser read the password hashes
+    and the server's files. The server reports `is_superuser` when the connection opens, so that
+    check sends nothing. A `psycopg.Error` on a connection that is still open is a `ToolError`,
+    and one that leaves it closed is a `ServiceFailure`. The transaction is rolled back either
+    way while the connection is open.
     """
     if connection.read_only is not True or connection.autocommit:
         raise ServiceFailure("postgres", "the connection is not read-only")
     if _lost(connection):
         raise ServiceFailure("postgres", _LOST)
+    if connection.info.parameter_status("is_superuser") == "on":
+        raise ServiceFailure("postgres", "the connection's role is a superuser")
     encoded = _encode(statement)
     started = clock()
 
@@ -137,14 +139,13 @@ def read(
     return Rows(columns, rows, more)
 
 
-
 def _lost(connection: psycopg.Connection[Any]) -> bool:
     return connection.closed or connection.broken
 
 
 def _encode(statement: str) -> bytes:
     """The statement as bytes, which libpq would cut at a NUL without a word."""
-    if SURROGATE.search(statement):  # no message in UTF-8 can carry one
+    if holds_surrogate(statement):  # no message in UTF-8 can carry one
         raise ToolError("sql holds a character no text can hold")
     if "\x00" in statement:
         raise ToolError("sql holds a NUL character")
@@ -169,8 +170,7 @@ def _detail(error: psycopg.Error) -> str:
     """The class and the first line of the message, cut: the server can quote a whole query."""
     lines = str(error).splitlines()
     first = lines[0] if lines else ""
-    line = f"{type(error).__name__}: {first}" if first else type(error).__name__
-    return line if len(line) <= MAX_ERROR_CHARS else f"{line[:MAX_ERROR_CHARS]}..."
+    return cut_error(f"{type(error).__name__}: {first}" if first else type(error).__name__)
 
 
 def tools(connection: psycopg.Connection[Any], schema: str) -> tuple[Tool, Tool]:
