@@ -15,6 +15,7 @@ import pytest
 
 from semantic_lab.domain.records import Dataset, Lot, OrderLine
 from semantic_lab.domain.taxonomy import Taxonomy
+from semantic_lab.domain.values import to_json_rows
 from semantic_lab.evals import questions
 from semantic_lab.evals.questions import Question
 from semantic_lab.rdf.taxonomy import load_taxonomy
@@ -443,7 +444,7 @@ def every_question() -> tuple[Question, ...]:
 def as_stored(rows: Rows) -> list[list[object]]:
     """A recomputed row in the form the answer files hold: whole numbers as int, the rest of the
     Decimals as float."""
-    return questions.to_json_rows(rows)
+    return to_json_rows(rows)
 
 
 def test_every_question_has_a_recomputation() -> None:

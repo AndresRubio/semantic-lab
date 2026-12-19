@@ -270,6 +270,15 @@ rows and a one-sentence explanation. The scorer reads those rows, so no judge mo
 | `sql_schema()` and `sql_query(sql)` | The baseline without Cube: raw SQL through a read-only Postgres role with a statement timeout |
 | `final_answer(rows, explanation)` | Ends the run |
 
+Unit 6 built the agent as this section describes it, with these departures. `cube_query` also
+takes `order` and `limit`: without them the top five of 300 customers cannot be asked for,
+because a result is cut at 200 rows. Its `time` is a time dimension and two dates, checked by
+the tool, because Cube answered a one-item date range with a wrong number and no error. A
+filter has eight operators and always values, since Cube ignores the values given with `set` and
+`notSet`. `cube_meta()` shows the four views and no cube, and `cube_query` accepts only the
+members it shows, which sets aside the expectation of unit 5's decision 3 that the agent reads
+`meta.iri`.
+
 Profiles are named sets of tools: `sql`, `cube`, `graph`, `cube+taxonomy`, `full` (taxonomy,
 Cube and graph) and `full+sql`. One command asks one question:
 `python -m semantic_lab.commands.ask --profile full --model qwen2.5-coder:7b "..."`, and it
@@ -299,16 +308,28 @@ and recreates all 17 tables, and a table's grants go with it, so the role needs
 `pg_read_all_data`, or a grant written inside `schema.sql` so that every rebuild repeats it, to
 keep its access afterwards.
 
+Unit 6 took neither of the two as written. The rebuild makes the role when it is missing, sets
+its password as a SCRAM verifier and grants it `select` on the 17 tables, in the transaction that
+recreates them, so every rebuild repeats the grant. `pg_read_all_data` is ruled out: it keeps its
+access after a rebuild, and it also reads `pg_authid`, where a spike got the start of the owner's
+password hash. By Postgres defaults the role can still connect to the other databases of the
+server, execute the functions granted to `public` and read the catalogs. Outside a read-only
+transaction it can change its own password and create temporary tables, so `sql_query` keeps
+every statement in one.
+
 Neo4j Community has no roles, so there is no read-only database user. `graph_query` has three
 defences. It runs in a read transaction, which refuses writes, and a test proves that a `CREATE`
 sent through the tool fails. It refuses any query containing `CALL` or `LOAD CSV` before sending
-it, since a read transaction does not stop those. And the Neo4j container installs no extra
+it, since a read transaction does not stop those. Unit 6 widened that refusal to the words
+`CALL`, `LOAD`, `SHOW` and `TERMINATE` and to any `\u`, because a read transaction runs `SHOW
+SETTINGS` and `TERMINATE TRANSACTIONS` as well, and Neo4j decodes `\uXXXX` before it parses. The
+check is blunt on purpose: it tells no string or comment from code. And the Neo4j container installs no extra
 procedures and has file import switched off. The graph is also a projection that one command
 rebuilds.
 
 Unit 4 built the first defence: `graph/query.read` runs Cypher in a read transaction with a
-timeout, and the tool will call it. The refusal of `CALL` and `LOAD CSV` and the cut at 200 rows
-are still to build in unit 6.
+timeout, and the tool calls it. Unit 6 built the refusal and the cut at 200 rows in
+`graph/query.py`, so the reference Cypher of the `questions` command passes through them too.
 
 On 2026-12-16 a read transaction also refused `CREATE CONSTRAINT`, `CREATE INDEX` and `CREATE
 USER` with the code `Neo.ClientError.Statement.AccessMode`, and `DROP CONSTRAINT` with the same
@@ -357,16 +378,20 @@ to the model. It is the `sql` profile with its loop taken away: the model cannot
 data first and cannot correct a query that failed, so a model that fails here may still succeed
 under the `sql` profile of unit 6. The held-out questions are never asked.
 
-The tool lives in `tests/support/` with the other tools that produce measured figures. It holds
+The tool lives in `tests/support/` with the other tools that produce measured figures. It held
 its own request to Ollama and its own guarded query, because the model interface and the
-`sql_query` tool belong to unit 6 and are designed there. When unit 6 is built, the baseline
-either goes through them or is retired in favour of the `sql` profile.
+`sql_query` tool belonged to unit 6 and were designed there. Unit 6 chose to keep the baseline
+and to send it through the agent's pieces: its request goes through `agent.ollama.chat`, its
+query through `agent.tools.sql.read`, and it connects as the reader role. Its figure is the one
+the `sql` profile is held against.
 
-The read-only transaction keeps a query from writing, and it is no sandbox. The tool connects
-with the role of the settings, which on the test stack is a superuser, so a model's query can
-read whatever the server can, and its rows go into the file of runs. The read-only role this
-design gives `sql_query` is unit 6's. Until then the tool is for a throwaway stack, and a file
-of runs is read before it is committed.
+The read-only transaction keeps a query from writing, and it is no sandbox. Until unit 6 the
+tool connected with the role of the settings, which on the test stack is a superuser, so a
+model's query could read whatever the server could, and its rows go into the file of runs. It
+now connects as the reader role of unit 6, which is refused the password hashes and the
+server's files. That role reads the 17 tables whole, so the tool is still for a throwaway
+stack, and a file of runs is read before it is committed. The text of `metric-organic-lots-2025`
+was reworded on 2026-12-17, so a new run's prompt for it differs from the record of 2026-12-09.
 
 The first runs are in `questions/baseline/` and their figures in the measured facts. Three of
 the findings bear on later units:
@@ -530,7 +555,9 @@ services before anything is built on them:
 - That Cube's metadata endpoint returns each member's `meta`.
 - The Neo4j Community image and tag to pin, and that a write inside a read transaction fails.
 - That `qwen2.5-coder:7b` returns well-formed tool calls through `/api/chat` for a tool with
-  nested arguments such as `cube_query`.
+  nested arguments such as `cube_query`. It does not: it leaves `tool_calls` empty and writes
+  the call into the content. Unit 6 settled it by taking the call through Ollama's structured
+  output, and the measured facts hold the runs.
 
 ## Left to the builder
 
@@ -614,3 +641,77 @@ because neither layer may import the other. The views `sales` and `order_totals`
 customer's code as `customer_code`, and `sales` shows the product's code as `product_code`, so
 the Cube query of `metric-top-customers-kg-2025` groups by the customer's code and name as its
 SQL does, and the two mixed questions on products filter by the products' codes.
+
+Unit 6 settled these as follows:
+
+1. The call comes through Ollama's structured output with a strict schema: the request carries
+   a JSON schema in `format` with one branch for each tool, and the reply's content is
+   `{"tool": ..., "arguments": {...}}`. In the spike every run under a schema gave a call that
+   could be read at every step. Ollama's `tools` is ruled out for the two qwen models, which
+   never fill `tool_calls`, and the loose schema for `gemma4:latest`, which copied the schema
+   into its arguments. The interface keeps the form inside `agent/ollama.py`, where a second
+   form can be added without a change to the loop.
+2. The model interface asks for the next call: `Model.next_call(system, question, turns,
+   tools)` returns a `Reply` that holds a `Call` or none. The loop owns the conversation as the
+   question and a list of turns, and a provider turns that into its own messages.
+3. The third identical call in a row ends the run with the outcome `repeated_call`, whether the
+   two before it were refused or answered. One repeat is let through, because `gemma4:latest`
+   with its thinking off corrected a refused call on the third try.
+4. The step limit is 10. The longest run of the spike that reached an answer took 6 steps.
+5. `final_answer` makes no value into another type, and it refuses a text that is a number
+   written out, such as `"96"`, with the words `write the number 96 without quotes`. A tool
+   shows a number as a JSON number and a date as its ISO text, through the function that writes
+   the stored answers, so a model that copies a value hands the scorer the type the stored answer
+   has. A guard holds that no stored answer has such a text. The rest of the check is the shape:
+   a list of rows, each a list of texts, numbers, booleans and nulls, all of one width, and of
+   the width of `columns` when the caller named them.
+6. `cube_meta()` shows the four views and nothing of the cubes, without each member's IRI, and
+   `cube_query` accepts only members it shows. The views are what every reference query uses,
+   the cubes would add 3,586 characters and a second way to every number, and the IRI adds 2,289
+   characters that no tool takes as an argument. This sets aside the expectation in unit 5's
+   decision 3 that the agent reads `meta.iri`.
+7. `cube_query` takes `measures`, `dimensions`, `filters`, `time`, `order` and `limit`. The
+   design names the first four. `time` is a time dimension and two dates, both checked by the
+   tool. A filter has eight operators and always values: Cube's `set` and `notSet` are left out,
+   because Cube ignores the values given with them and `gemma4:latest` took `set` for "is one of"
+   in 7 of its 27 spike runs, 6 of which did not end right.
+8. `graph_schema()` is written from the `GraphSchema` of the mapping and asks Neo4j nothing. The
+   rebuild already holds the graph to that schema, and the server's own schema comes through
+   `CALL`, which `graph_query` refuses.
+9. The refusal lives in `graph/query.read`, so the reference Cypher of the `questions` command
+   passes through it as well. The first version named `CALL`, `LOAD` and any `\u`. Unit 6 added
+   `SHOW` and `TERMINATE` after a read transaction ran `TERMINATE TRANSACTIONS` and ended
+   another session's query. The check is blunt on purpose: it refuses `CALL { ... }` subqueries
+   and a text such as `'call'` too, and the error says why.
+10. The read-only role gets its access from the rebuild. `seed.load.rebuild` makes the role when
+    it is missing, sets its password as a SCRAM verifier and grants `select` on the 17 tables,
+    in the transaction that recreates them. `pg_read_all_data` is ruled out because it reads
+    `pg_authid`. A role that exists loses the attributes and settings it had, and one that
+    belongs to another role, has a reserved name or is a superuser is refused. The role's name
+    and password come from one new setting, `SEMANTIC_LAB_POSTGRES_READER_DSN`, which is also
+    the address `sql_query` connects to.
+11. `sql_query` reads through a server-side cursor, as the baseline does, in a read-only
+    transaction, with one budget of 30 s for the whole read. Before the `DECLARE` and before
+    each `FETCH` it sets `statement_timeout` to what is left.
+12. A tool's result is cut at 200 rows and at 6,000 characters, whichever comes first, and says
+    which. Rows of codes and numbers cost a token for every 1.15 to 1.6 characters, so 200 rows
+    of seven columns would take 8,390 tokens of a window of 16,384.
+13. A store that does not answer ends the run with the outcome `service_error`. An error the
+    model can act on goes back to it. `ToolError` and `ServiceFailure` are the two, and each
+    tool sorts its failures into them.
+14. The trace is one file for each run, written by the command from the loop's events. The
+    loop blanks every secret it was given in each event and in each text it shows the model, so
+    the tools need no knowledge of the credentials. A trace holds the size of each tool's
+    result, never its rows, and the rows of the final answer.
+15. The baseline goes through the agent's pieces and stays. Its request goes through
+    `agent.ollama.chat`, its query through `agent.tools.sql.read`, and it connects as the reader
+    role. Its figure is the one the `sql` profile is held against. The 18 development questions
+    have no kept baseline run yet: the run of `qwen2.5-coder:3b` on 2026-12-19 that the measured
+    facts describe left no file.
+16. The JSON form of a value moved from `evals/questions.py` to `domain/values.py`. The tools and
+    the stored answers share it, `agent/` may not import `evals/`, and unit 7's runner in
+    `evals/` will import `agent/`.
+17. The request turns the model's thinking off. On the eight cases of the spike `gemma4:latest`
+    answered 5 right with it off and 4 with it on, in under a quarter of the time, and one reply
+    with it on ran into the cap on its length. Eight cases settle little, so the value is one
+    constant in `agent/ollama.py`.

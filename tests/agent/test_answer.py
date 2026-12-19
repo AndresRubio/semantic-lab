@@ -1,0 +1,197 @@
+import json
+import math
+
+import pytest
+
+from semantic_lab.agent import answer
+from semantic_lab.agent.answer import Answer
+from semantic_lab.agent.tools.base import ToolError
+
+EXPLANATION = "By quarter."
+
+
+def refused(arguments: dict[str, object], width: int | None = None) -> str:
+    with pytest.raises(ToolError) as caught:
+        answer.check(arguments, width)
+    return str(caught.value)
+
+
+def rows_of(rows: object, width: int | None = None) -> str:
+    return refused({"rows": rows, "explanation": EXPLANATION}, width)
+
+
+def test_rows_with_their_types_make_an_answer() -> None:
+    rows = [["2025-Q1", 2382767.28], ["2025-Q2", 2443793.2]]
+
+    result = answer.check({"rows": rows, "explanation": EXPLANATION}, 2)
+
+    assert result == Answer(rows=rows, explanation=EXPLANATION)
+    assert [type(value) for value in result.rows[0]] == [str, float]
+
+
+def test_an_empty_list_of_rows_is_accepted_as_given() -> None:
+    assert answer.check({"rows": [], "explanation": EXPLANATION}, 2).rows == []
+    assert answer.check({"rows": [], "explanation": EXPLANATION}, None).rows == []
+
+
+def test_the_answer_does_not_share_the_lists_of_the_call() -> None:
+    rows = [["a", 1]]
+    result = answer.check({"rows": rows, "explanation": EXPLANATION}, None)
+    rows[0].append(2)
+
+    assert result.rows == [["a", 1]]
+
+
+@pytest.mark.parametrize("rows", [None, "96", 96, {"a": 1}, ("a",)])
+def test_rows_that_are_no_list_are_refused(rows: object) -> None:
+    assert rows_of(rows) == "rows must be a list of rows"
+
+
+def test_rows_that_are_missing_are_refused() -> None:
+    assert refused({"explanation": EXPLANATION}) == "rows must be a list of rows"
+
+
+@pytest.mark.parametrize("rows", [[96], [["a"], 96], [{"a": 1}], ["ab"], [None], [("a",)]])
+def test_a_row_that_is_no_list_is_refused(rows: object) -> None:
+    assert rows_of(rows) == (
+        "each row must be a list of values: [[96]] is one row with one value"
+    )
+
+
+@pytest.mark.parametrize(
+    "value", [["a"], {"a": 1}, [[1]], {}, [], b"ab", 1 + 2j, {1}], ids=repr
+)
+def test_a_value_that_is_a_list_or_an_object_is_refused(value: object) -> None:
+    assert rows_of([[value]]) == "a value must be a text, a number, true, false or null"
+
+
+def test_a_number_written_as_text_is_sent_back_with_the_number() -> None:
+    assert rows_of([["96"]]) == '"96" is a text; write the number 96 without quotes'
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [(" 96 ", "96"), ("+5", "5"), ("007", "7"), ("-3.50", "-3.50"), ("0.50", "0.50")],
+)
+def test_the_message_for_a_number_text_shows_the_number_to_write(text: str, number: str) -> None:
+    assert rows_of([[text]]) == f'"{text.strip()}" is a text; write the number {number} without quotes'
+
+
+def test_a_number_text_with_a_line_break_gives_a_message_on_one_line() -> None:
+    message = rows_of([["\n96\n"]])
+
+    assert len(message.splitlines()) == 1
+    assert "write the number 96 without quotes" in message
+
+
+def test_a_very_long_number_text_gives_a_short_message() -> None:
+    message = rows_of([["9" * 10_000]])
+
+    assert len(message) < 200
+    assert message.endswith("is a text; write the number without quotes")
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_a_number_that_is_not_finite_is_refused(value: float) -> None:
+    assert rows_of([[value]]) == "a number must be finite"
+
+
+def test_an_int_too_large_for_a_float_is_refused() -> None:
+    assert "too large" in rows_of([[10**400]])
+    assert "too large" in rows_of([[-(10**5000)]])
+
+
+def test_the_largest_float_and_a_big_int_that_fits_pass() -> None:
+    rows = [[1.7976931348623157e308, 10**300, -(10**300)]]
+
+    assert answer.check({"rows": rows, "explanation": EXPLANATION}, 3).rows == rows
+
+
+def test_rows_of_two_widths_are_refused() -> None:
+    assert rows_of([["a", 1], ["b"]]) == "every row must have the same number of values"
+    assert rows_of([["a", 1], ["b"]], 2) == "every row must have the same number of values"
+
+
+def test_a_width_the_columns_do_not_have_is_refused() -> None:
+    assert rows_of([["a", 1, 2]], 2) == "each row must have 2 values, one for each column"
+
+
+def test_one_column_is_one_value_in_the_message() -> None:
+    assert rows_of([["a", 1]], 1) == "each row must have 1 value, one for each column"
+
+
+def test_without_a_width_any_one_width_passes() -> None:
+    cases: list[list[list[object]]] = [[["a"]], [["a", 1, None]], [[]], [[], []]]
+    for rows in cases:
+        assert answer.check({"rows": rows, "explanation": EXPLANATION}, None).rows == rows
+
+
+@pytest.mark.parametrize("explanation", [None, 3, ["a"], b"a"])
+def test_an_explanation_that_is_no_text_is_refused(explanation: object) -> None:
+    assert refused({"rows": [["a"]], "explanation": explanation}) == "explanation must be a text"
+
+
+def test_an_explanation_that_is_missing_is_refused() -> None:
+    assert refused({"rows": [["a"]]}) == "explanation must be a text"
+
+
+def test_a_bool_stays_a_bool_and_is_no_number_to_check() -> None:
+    result = answer.check({"rows": [[True, 1, False, 0, None]], "explanation": "x"}, 5)
+
+    assert [type(value) for value in result.rows[0]] == [bool, int, bool, int, type(None)]
+
+
+def test_a_negative_zero_stays_as_given() -> None:
+    result = answer.check({"rows": [[-0.0]], "explanation": "x"}, 1)
+
+    assert math.copysign(1.0, result.rows[0][0]) == -1.0  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("text", ["96", " 96 ", "-3.5", "2382767.28", "+5", "007", "0", "-0", "\t7\n"])
+def test_a_number_written_out_is_a_number_text(text: str) -> None:
+    assert answer.is_number_text(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2025-Q1", "L-0417", "2,382", "1e5", "", " ", "2025-03-01", "NaN", "inf", "5.", ".5",
+        "1_000", "--1", "+-1", "1 2", "٣", "１２", "0x10", "96 EUR", "9.9.9", "-", "+",
+    ],
+)
+def test_a_code_a_date_or_other_text_is_no_number_text(text: str) -> None:
+    assert not answer.is_number_text(text)
+
+
+def test_the_spec_is_final_answer_as_the_tools_table_has_it() -> None:
+    assert answer.SPEC.name == "final_answer"
+    assert answer.SPEC.parameters == {
+        "type": "object",
+        "properties": {
+            "rows": {"type": "array", "items": {"type": "array", "items": {}}},
+            "explanation": {"type": "string"},
+        },
+        "required": ["rows", "explanation"],
+    }
+    assert answer.SPEC.description.startswith("Give the answer and end.")
+    json.dumps(answer.SPEC.parameters)
+
+
+def test_no_input_raises_anything_but_a_tool_error() -> None:
+    values: list[object] = [
+        None, True, 0, -1, 1.5, "", "x", "96", [], {}, [[]], [["a"]], [[[]]], [[{}]], b"x",
+        math.nan, math.inf, 10**400, 10**5000, "\ud800", ("a",), {1, 2}, object(),
+    ]
+    for rows in values:
+        for explanation in (None, "ok", 3):
+            for width in (None, 0, 1, 2):
+                try:
+                    answer.check({"rows": rows, "explanation": explanation}, width)
+                except ToolError:
+                    pass
+    for value in values:
+        for width in (None, 1):
+            try:
+                answer.check({"rows": [[value]], "explanation": "ok"}, width)
+            except ToolError:
+                pass

@@ -11,11 +11,15 @@ from tests.support import envfile
 ROOT = Path(__file__).resolve().parent.parent.parent
 TAXONOMY = ROOT / "ontology" / "taxonomy"
 PASSWORD = "hunter2-secret"
+READER_PASSWORD = "reader-secret-word"
 
 
 def down_env() -> dict[str, str]:
     env = envfile.read(ROOT / ".env.example")
     env["SEMANTIC_LAB_POSTGRES_DSN"] = f"postgresql://lab:{PASSWORD}@127.0.0.1:1/lab"
+    env["SEMANTIC_LAB_POSTGRES_READER_DSN"] = (
+        f"postgresql://lab_reader:{READER_PASSWORD}@127.0.0.1:1/lab"
+    )
     return env
 
 
@@ -58,6 +62,7 @@ def test_postgres_down_exits_1_with_one_line_and_no_password() -> None:
     assert err.getvalue().startswith("postgres: ")
     assert len(err.getvalue().splitlines()) == 1
     assert PASSWORD not in out.getvalue() + err.getvalue()
+    assert READER_PASSWORD not in out.getvalue() + err.getvalue()
     assert out.getvalue() == ""
 
 
@@ -80,6 +85,66 @@ def test_a_taxonomy_file_with_a_syntax_error_exits_1_before_any_connection(
     assert len(err.getvalue().splitlines()) == 1
     assert "Traceback" not in err.getvalue()
     assert out.getvalue() == ""
+
+
+def test_a_missing_reader_setting_exits_2_and_names_it() -> None:
+    env = {k: v for k, v in down_env().items() if k != "SEMANTIC_LAB_POSTGRES_READER_DSN"}
+    out, err = io.StringIO(), io.StringIO()
+    assert seed.main([], env, out, err) == 2
+    assert err.getvalue() == "missing setting: SEMANTIC_LAB_POSTGRES_READER_DSN\n"
+
+
+def test_a_reader_dsn_without_a_password_exits_1_before_any_connection() -> None:
+    env = down_env()
+    env["SEMANTIC_LAB_POSTGRES_READER_DSN"] = "postgresql://lab_reader@127.0.0.1:1/lab"
+    out, err = io.StringIO(), io.StringIO()
+    assert seed.main([], env, out, err) == 1
+    assert err.getvalue().startswith("reader: ")
+    assert len(err.getvalue().splitlines()) == 1
+    assert "postgres:" not in err.getvalue()
+    assert out.getvalue() == ""
+
+
+def test_an_unparsable_reader_dsn_is_not_quoted() -> None:
+    env = down_env()
+    env["SEMANTIC_LAB_POSTGRES_READER_DSN"] = f"postgresql://lab_reader:{READER_PASSWORD}%zz@h/lab"
+    out, err = io.StringIO(), io.StringIO()
+    assert seed.main([], env, out, err) == 1
+    assert err.getvalue().startswith("reader: ")
+    assert READER_PASSWORD not in err.getvalue()
+
+
+def test_a_reader_the_rebuild_refuses_is_one_reader_line(monkeypatch) -> None:
+    def refuse(*args: object) -> dict[str, int]:
+        raise seed.load.ReaderError("the reader is the connection's own user")
+
+    monkeypatch.setattr(seed.pg, "connect", lambda dsn: FakeConnection())
+    monkeypatch.setattr(seed.load, "rebuild", refuse)
+    out, err = io.StringIO(), io.StringIO()
+    assert seed.main([], down_env(), out, err) == 1
+    assert err.getvalue() == "reader: the reader is the connection's own user\n"
+    assert out.getvalue() == ""
+
+
+def test_an_error_that_quotes_either_password_is_blanked(monkeypatch) -> None:
+    def fail(*args: object) -> dict[str, int]:
+        raise psycopg.errors.SyntaxError(f"near {PASSWORD} and {READER_PASSWORD}")
+
+    monkeypatch.setattr(seed.pg, "connect", lambda dsn: FakeConnection())
+    monkeypatch.setattr(seed.load, "rebuild", fail)
+    out, err = io.StringIO(), io.StringIO()
+    assert seed.main([], down_env(), out, err) == 1
+    assert err.getvalue() == "postgres: SyntaxError: near *** and ***\n"
+
+
+def test_a_connect_error_that_quotes_the_reader_password_is_blanked(monkeypatch) -> None:
+    def fail(dsn: str) -> None:
+        raise seed.pg.ConnectError(f"refused for {READER_PASSWORD}")
+
+    monkeypatch.setattr(seed.pg, "connect", fail)
+    out, err = io.StringIO(), io.StringIO()
+    assert seed.main([], down_env(), out, err) == 1
+    assert err.getvalue() == "postgres: refused for ***\n"
 
 
 class FakeConnection:

@@ -6,8 +6,11 @@ description: Run the SQL baseline tool of semantic-lab end to end, with a real O
 # Verifying the SQL baseline tool
 
 The surface is the command line of `tests/support/sql_baseline.py`. It needs Docker Desktop
-running, a seeded test stack, and Ollama or a stand-in for it. These commands worked on
-2026-12-15.
+running, a seeded test stack, and Ollama or a stand-in for it. The tool asks Ollama through
+`agent.ollama.chat` and reads through `agent.tools.sql.read`, connected as the read-only role of
+`SEMANTIC_LAB_POSTGRES_READER_DSN`, which the seed command makes. The role is no superuser: it reads
+the 17 tables and is refused `pg_authid` and `pg_read_file`. These commands worked on 2026-12-19, after the tool moved
+onto the agent's pieces.
 
 ```bash
 docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env up -d
@@ -18,7 +21,9 @@ docker compose -p semantic-lab-test -f compose.yaml --env-file tests/stack.env d
 
 On 2026-12-15 the real run took about 80 seconds, and at temperature 0 `qwen2.5-coder:3b`
 wrote the same 24 queries as `questions/baseline/2026-12-09-fenced.jsonl`: `sql`, `outcome`,
-`rows` and `detail` were all equal, line by line. The tool now asks the 18 development
+`rows` and `detail` were all equal, line by line. On 2026-12-19, through the agent's pieces, 21
+of those 24 had the same `sql` and `outcome`, and the 3 of `metric-organic-lots-2025` differed in
+`sql` only because the question's text changed on 2026-12-17. The tool now asks the 18 development
 questions, so a new file holds 54 lines and takes longer. That baseline file holds only the 8
 questions of its day, so match each line to the baseline's by question id and seed.
 

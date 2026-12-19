@@ -15,6 +15,7 @@ import psycopg
 from neo4j.exceptions import DriverError
 
 from semantic_lab import bolt, config, pg, redaction
+from semantic_lab.domain.values import to_json_rows
 from semantic_lab.evals import questions, reference, scorer
 from semantic_lab.evals.questions import CubeReference, MissingAnswer, Question, QuestionError
 from semantic_lab.graph import query
@@ -48,7 +49,7 @@ def _check(
     runs only when the SQL gave the stored answer, and only when a driver is given. The Cube
     query runs only when the SQL and any Cypher gave it, and only when a Cube is given."""
     try:
-        rows = questions.to_json_rows(reference.run_sql(connection, question))
+        rows = to_json_rows(reference.run_sql(connection, question))
         if write:
             _write_expected(directory, question, rows)
             out.write(f"wrote {question.id}\n")
@@ -89,7 +90,7 @@ def _cypher_problem(
     driver error is no question's fault, so it goes up to the caller."""
     try:
         result = query.read(driver, cypher)
-        rows = questions.to_json_rows(reference.arrange(question, result.columns, result.rows))
+        rows = to_json_rows(reference.arrange(question, result.columns, result.rows))
     except (query.QueryError, QuestionError) as error:
         return f"ERROR {question.id}  cypher: {error}"
     if scorer.is_correct(question, expected, rows):
@@ -108,7 +109,7 @@ def _cube_problem(
     fails is no question's fault, so its `ServiceError` goes up to the caller."""
     try:
         result = cube.load(cube_reference.query)
-        rows = questions.to_json_rows(reference.from_cube(question, result.rows))
+        rows = to_json_rows(reference.from_cube(question, result.rows))
     except (client.QueryError, QuestionError) as error:
         return f"ERROR {question.id}  cube: {error}"
     if rows != expected:

@@ -6,7 +6,11 @@ from typing import Any
 import psycopg
 import pytest
 
+from semantic_lab import pg
+from semantic_lab.agent.tools import sql as sql_tools
+from semantic_lab.agent.tools.base import MAX_CHARS, MAX_ROWS
 from semantic_lab.config import Settings
+from semantic_lab.domain.values import to_json_rows
 from semantic_lab.evals import questions
 from semantic_lab.evals.questions import Question
 from tests.support import sql_baseline
@@ -17,17 +21,24 @@ QUESTIONS = ROOT / "questions"
 pytestmark = pytest.mark.db
 
 
+def reader(seeded: Settings) -> psycopg.Connection[Any]:
+    """A connection as the reader role, read-only, the way `main` opens one."""
+    opened = pg.connect(seeded.postgres_reader_dsn)
+    opened.read_only = True
+    return opened
+
+
 @pytest.fixture
 def connection(seeded: Settings) -> Iterator[psycopg.Connection[Any]]:
-    """A connection opened by the baseline's own function, the one `main` calls."""
-    with sql_baseline.read_only_connection(seeded.postgres_dsn) as opened:
+    with reader(seeded) as opened:
         yield opened
 
 
 def rows_of(
-    connection: psycopg.Connection[Any], seeded: Settings, statement: str
+    connection: psycopg.Connection[Any], statement: str, budget: float = sql_tools.BUDGET_SECONDS
 ) -> tuple[list[list[object]] | None, str]:
-    return sql_baseline.run(connection, statement, seeded.postgres_dsn)
+    result, detail = sql_baseline.run(connection, statement, budget)
+    return (None if result is None else to_json_rows(result.rows)), detail
 
 
 def test_the_reference_query_of_every_development_question_is_judged_correct(
@@ -37,7 +48,7 @@ def test_the_reference_query_of_every_development_question_is_judged_correct(
         stored = questions.read_expected(QUESTIONS / "expected", question.id)
 
         outcome, detail, rows = sql_baseline.judge(
-            connection, question, stored, question.sql + ";", seeded.postgres_dsn
+            connection, question, stored, question.sql + ";"
         )
 
         assert (outcome, detail) == ("correct", ""), question.id
@@ -47,8 +58,8 @@ def test_the_reference_query_of_every_development_question_is_judged_correct(
 def test_the_rows_keep_the_order_the_query_gives_them(
     connection: psycopg.Connection[Any], seeded: Settings
 ) -> None:
-    rows, _ = rows_of(connection, seeded, "select code from lot order by code desc limit 3")
-    again, _ = rows_of(connection, seeded, "select code from lot order by code limit 3")
+    rows, _ = rows_of(connection, "select code from lot order by code desc limit 3")
+    again, _ = rows_of(connection, "select code from lot order by code limit 3")
 
     assert rows is not None and again is not None
     assert rows == sorted(rows, reverse=True)
@@ -85,7 +96,7 @@ def test_the_concept_table_is_one_line_for_each_concept_under_a_header(
 def test_nothing_but_a_query_runs_and_no_query_can_write(
     connection: psycopg.Connection[Any], seeded: Settings, statement: str
 ) -> None:
-    rows, detail = rows_of(connection, seeded, statement)
+    rows, detail = rows_of(connection, statement)
 
     assert rows is None
     assert detail
@@ -114,7 +125,7 @@ def test_nothing_but_a_query_runs_and_no_query_can_write(
 def test_a_semicolon_that_ends_no_statement_is_part_of_the_query(
     connection: psycopg.Connection[Any], seeded: Settings, statement: str, value: object
 ) -> None:
-    assert rows_of(connection, seeded, statement) == ([[value]], "")
+    assert rows_of(connection, statement) == ([[value]], "")
 
 
 def one_column() -> Question:
@@ -134,7 +145,7 @@ def test_a_reply_is_judged_as_the_model_wrote_it_whatever_text_it_holds(
     connection: psycopg.Connection[Any], seeded: Settings
 ) -> None:
     verdict = sql_baseline.judge(
-        connection, one_column(), [["it's; fine"]], r"select E'it\'s; fine';", seeded.postgres_dsn
+        connection, one_column(), [["it's; fine"]], r"select E'it\'s; fine';"
     )
 
     assert verdict == ("correct", "", [["it's; fine"]])
@@ -144,7 +155,7 @@ def test_a_reply_with_a_second_statement_is_an_sql_error_with_the_reason_postgre
     connection: psycopg.Connection[Any], seeded: Settings
 ) -> None:
     outcome, detail, rows = sql_baseline.judge(
-        connection, one_column(), [[1]], "select 1; select 2", seeded.postgres_dsn
+        connection, one_column(), [[1]], "select 1; select 2"
     )
 
     assert (outcome, rows) == ("sql_error", None)
@@ -154,8 +165,8 @@ def test_a_reply_with_a_second_statement_is_an_sql_error_with_the_reason_postgre
 def test_a_failed_query_gives_its_reason_in_one_line_and_the_next_one_still_runs(
     connection: psycopg.Connection[Any], seeded: Settings
 ) -> None:
-    rows, detail = rows_of(connection, seeded, "select nope from lot")
-    after, _ = rows_of(connection, seeded, "select count(*) from lot")
+    rows, detail = rows_of(connection, "select nope from lot")
+    after, _ = rows_of(connection, "select count(*) from lot")
 
     assert rows is None
     assert detail.startswith("UndefinedColumn: ")
@@ -168,7 +179,7 @@ def test_a_write_the_grammar_lets_through_is_refused_by_the_read_only_transactio
 ) -> None:
     # DECLARE takes this query, and on a connection that is not read-only it makes a large
     # object. The statements of the test above never get as far as the transaction.
-    rows, detail = rows_of(connection, seeded, "select lo_create(0)")
+    rows, detail = rows_of(connection, "select lo_create(0)")
 
     assert rows is None
     assert detail.startswith("ReadOnlySqlTransaction: ")
@@ -184,7 +195,7 @@ def test_a_number_no_float_can_hold_comes_back_as_text_that_can_be_written(
         "'NaN'::float8, '-Infinity'::float8"
     )
 
-    rows, detail = rows_of(connection, seeded, statement)
+    rows, detail = rows_of(connection, statement)
 
     assert (rows, detail) == ([["Infinity", "-Infinity", "NaN", "nan", "-inf"]], "")
     assert json.loads(json.dumps(rows, allow_nan=False)) == rows
@@ -195,7 +206,7 @@ def test_a_number_of_thousands_of_digits_is_judged_wrong_and_can_be_written(
 ) -> None:
     # Python refuses to print a whole number of more than 4,300 digits.
     outcome, detail, rows = sql_baseline.judge(
-        connection, one_column(), [[2.5]], "select 10::numeric ^ 5000", seeded.postgres_dsn
+        connection, one_column(), [[2.5]], "select 10::numeric ^ 5000"
     )
 
     assert (outcome, detail) == ("wrong_rows", "1 rows, 1 stored")
@@ -206,55 +217,70 @@ def test_a_number_of_thousands_of_digits_is_judged_wrong_and_can_be_written(
 def test_a_query_that_ends_its_own_connection_is_an_sql_error_and_leaves_it_closed(
     seeded: Settings,
 ) -> None:
-    with sql_baseline.read_only_connection(seeded.postgres_dsn) as own:
-        rows, detail = sql_baseline.run(
-            own, "select pg_terminate_backend(pg_backend_pid())", seeded.postgres_dsn
-        )
+    with reader(seeded) as own:
+        result, detail = sql_baseline.run(own, "select pg_terminate_backend(pg_backend_pid())")
 
-        assert rows is None
+        assert result is None
         assert detail and len(detail.splitlines()) == 1
         assert own.closed
 
 
-def test_a_result_of_very_wide_rows_is_cut_once_it_is_larger_than_any_stored_answer(
+def test_a_result_of_very_wide_rows_is_cut_at_the_first_row_past_the_largest_result(
     connection: psycopg.Connection[Any], seeded: Settings
 ) -> None:
-    # 300 rows of 400,000 characters, 120 million in all, were they all read. The third row
-    # takes the result past a million.
+    # 300 rows of 400,000 characters, 120 million in all, were they all read.
     statement = "select repeat('x', 400000) from generate_series(1, 300)"
 
-    rows, detail = rows_of(connection, seeded, statement)
-    verdict = sql_baseline.judge(connection, one_column(), [["x"]], statement, seeded.postgres_dsn)
+    result, detail = sql_baseline.run(connection, statement)
+    verdict = sql_baseline.judge(connection, one_column(), [["x"]], statement)
 
-    assert rows is not None and (len(rows), detail) == (3, "")
-    assert verdict == ("wrong_rows", "more than 1000000 characters, 1 stored", None)
+    assert result is not None and (len(result.rows), result.more, detail) == (1, True, "")
+    assert verdict == (
+        "wrong_rows",
+        f"more than {MAX_ROWS} rows or {MAX_CHARS} characters, 1 stored",
+        None,
+    )
 
 
-def test_a_huge_result_is_cut_after_one_row_more_than_any_stored_answer(
+def test_a_huge_result_is_cut_after_the_rows_the_tool_keeps(
     connection: psycopg.Connection[Any], seeded: Settings
 ) -> None:
     started = time.monotonic()
 
     # 36 million rows, were they all read.
-    rows, _ = rows_of(connection, seeded, "select * from order_line, lot")
+    result, _ = sql_baseline.run(connection, "select * from order_line, lot")
+    counted, _ = sql_baseline.run(connection, "select n from generate_series(1, 100000) as n")
 
-    assert rows is not None and len(rows) == sql_baseline.MAX_ROWS + 1
+    assert result is not None and result.more
+    assert counted is not None and (len(counted.rows), counted.more) == (MAX_ROWS, True)
     assert time.monotonic() - started < 10
 
 
-def test_a_slow_query_is_stopped_by_the_statement_timeout(
-    connection: psycopg.Connection[Any], seeded: Settings, monkeypatch: pytest.MonkeyPatch
+def test_a_slow_query_is_stopped_by_the_budget(
+    connection: psycopg.Connection[Any], seeded: Settings
 ) -> None:
-    monkeypatch.setattr(sql_baseline, "STATEMENT_TIMEOUT", "200ms")
     started = time.monotonic()
 
-    rows, detail = rows_of(connection, seeded, "select pg_sleep(20)")
-    after, _ = rows_of(connection, seeded, "select 1")
+    rows, detail = rows_of(connection, "select pg_sleep(20)", budget=0.2)
+    after, _ = rows_of(connection, "select 1")
 
     assert rows is None
-    assert detail.startswith("QueryCanceled: ")
+    assert detail == "the query ran past 0.2 s"
     assert time.monotonic() - started < 10
     assert after == [[1]]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["select rolpassword from pg_authid", "select pg_read_file('/etc/hostname')"],
+)
+def test_the_reader_role_cannot_read_what_the_server_keeps_from_it(
+    connection: psycopg.Connection[Any], statement: str
+) -> None:
+    outcome, detail, rows = sql_baseline.judge(connection, one_column(), [[1]], statement)
+
+    assert (outcome, rows) == ("sql_error", None)
+    assert detail.startswith("InsufficientPrivilege: ")
 
 
 def test_values_json_cannot_hold_come_back_as_text_that_can_be_written(
@@ -265,7 +291,7 @@ def test_values_json_cannot_hold_come_back_as_text_that_can_be_written(
         "array[1.5, 2.5] as list, 12.50::numeric as amount, date '2025-03-01' as day, null as none"
     )
 
-    rows, _ = rows_of(connection, seeded, statement)
+    rows, _ = rows_of(connection, statement)
 
     assert rows is not None
     assert rows[0][0] == 59
@@ -277,6 +303,6 @@ def test_values_json_cannot_hold_come_back_as_text_that_can_be_written(
 def test_a_percent_sign_and_a_brace_in_a_query_are_sent_as_they_are(
     connection: psycopg.Connection[Any], seeded: Settings
 ) -> None:
-    rows, detail = rows_of(connection, seeded, "select 'a%s{b}' like 'a%' as found")
+    rows, detail = rows_of(connection, "select 'a%s{b}' like 'a%' as found")
 
     assert (rows, detail) == ([[True]], "")

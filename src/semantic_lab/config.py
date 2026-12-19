@@ -13,6 +13,7 @@ class MissingSetting(Exception):
 @dataclass(frozen=True)
 class Settings:
     postgres_dsn: str = field(repr=False)
+    postgres_reader_dsn: str = field(repr=False)
     neo4j_uri: str
     neo4j_user: str
     neo4j_password: str = field(repr=False)
@@ -32,6 +33,7 @@ def _required(env: Mapping[str, str], name: str) -> str:
 def load(env: Mapping[str, str]) -> Settings:
     return Settings(
         postgres_dsn=_required(env, "SEMANTIC_LAB_POSTGRES_DSN"),
+        postgres_reader_dsn=_required(env, "SEMANTIC_LAB_POSTGRES_READER_DSN"),
         neo4j_uri=_required(env, "SEMANTIC_LAB_NEO4J_URI"),
         neo4j_user=_required(env, "SEMANTIC_LAB_NEO4J_USER"),
         neo4j_password=_required(env, "SEMANTIC_LAB_NEO4J_PASSWORD"),
