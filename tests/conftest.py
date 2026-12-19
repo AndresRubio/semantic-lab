@@ -100,7 +100,7 @@ def seeded(stack: Settings) -> Settings:
     taxonomy = load_taxonomy(TAXONOMY_DIRECTORY)
     dataset = generate.generate(taxonomy, generate.DEFAULT_SEED)
     with psycopg.connect(stack.postgres_dsn) as connection:
-        load.rebuild(connection, taxonomy, dataset)
+        load.rebuild(connection, taxonomy, dataset, load.reader_of(stack.postgres_reader_dsn))
     return stack
 
 

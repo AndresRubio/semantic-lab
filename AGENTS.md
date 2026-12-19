@@ -4,9 +4,10 @@ semantic-lab is a learning repository: one invented domain (Cumbre Coffee, an im
 roaster) modelled four ways, as a taxonomy, an ontology, a knowledge graph in Neo4j and a
 semantic layer in Cube Core, with an agent on a local Ollama model that answers questions
 over them. Units 1 (the skeleton), 2 (the domain, the seed and the first questions), 3 (the
-ontology, the SHACL shapes and the mapping), 4 (the knowledge graph in Neo4j) and 5 (the
-semantic layer in Cube Core) are built. The scorer of unit 7 is built ahead of its unit, with a
-tool that uses it to measure what a local model answers in plain SQL before any layer helps it.
+ontology, the SHACL shapes and the mapping), 4 (the knowledge graph in Neo4j), 5 (the semantic
+layer in Cube Core) and 6 (the agent and its `ask` command) are built. The evaluation of unit 7
+is not: its scorer is built ahead of its unit, with a tool that uses it to measure what a local
+model answers in plain SQL before any layer helps it.
 The design is `docs/superpowers/specs/2026-11-16-semantic-lab-design.md` and the facts measured
 against the running services are in `docs/superpowers/specs/measured-facts.md`. Read
 `CODING_STANDARDS.md` before you write code.
@@ -30,16 +31,16 @@ or volumes. `[read-only]` means it leaves the working tree and the Docker state 
 Every other command is in `docs/superpowers/specs/commands.md`, with its options, its exit codes,
 what it writes and how long it takes. Read its entry there before you run a command or tell
 someone to run it. Read "Checks the suite leaves out" there after you change a data shape in
-`ontology/shapes.ttl` or anything in `ontology/mapping.yaml`.
+`ontology/shapes.ttl` or anything in `ontology/mapping.yaml`, and "The reader role" there before
+you change the role the SQL tool connects as or what the seed grants it.
 
 ## Architecture
 
-Packages that exist today have no mark. Packages marked planned come from the design and a
-later unit adds each one.
+Every package in the tree below exists.
 
 ```
 src/semantic_lab/
-  config.py        the settings and config.load
+  config.py        the settings and config.load, the reader's DSN included
   pg.py            opens every Postgres connection, with a timeout and an error with no credential
   bolt.py          opens every Neo4j driver, with a timeout and an error with no credential
   probes.py        one probe per service
@@ -48,22 +49,34 @@ src/semantic_lab/
                    mapping.py (Mapping and its checks), graph.py (GraphSchema and the check of
                    the Neo4j targets), semantic.py (SemanticModel and the check of the Cube
                    targets), checks.py (mapping_problems, the three mapping checks in their
-                   order), sample.py (first_orders), errors.py: standard library only
+                   order), values.py (the JSON form of a value, shared by the tools and the stored
+                   answers), sample.py (first_orders), errors.py: standard library only
   rdf/             taxonomy.py, ontology.py and mapping.py read the files into the domain's types,
                    shacl.py validates a graph against the shapes, export.py turns the rows into RDF
                    through the mapping, turtle.py reads Turtle files
-  seed/            the seeded generator, schema.sql (17 tables) and load.py (the rebuild)
+  seed/            the seeded generator, schema.sql (17 tables) and load.py (the rebuild, the reader
+                   role it admits and the text of the tables the SQL tool shows)
   evals/           questions.py (the question files), reference.py (runs a reference query and
                    turns the rows of a Cube query into the question's columns) and scorer.py
                    (says whether an answer is the stored one)
   semantic/        client.py (Cube: the one module that speaks to Cube's API), model.py (reads
                    cube/model/ into a SemanticModel) and token.py (the signed token Cube expects)
-  graph/           query.py (read: Cypher in a read transaction with a timeout), statements.py (the
+  graph/           query.py (read: Cypher in a read transaction with a timeout and a row limit,
+                   after the refusal of CALL, LOAD, SHOW, TERMINATE and `\u`, and a query the
+                   timeout stopped said as `the query ran past <timeout> s`), statements.py (the
                    Cypher texts, the ten constraints and the counts a load must hold), source.py
                    (the rows read back from Postgres) and project.py (the rebuild)
-  commands/        smoke.py, seed.py, questions.py, ontology.py, graph.py
-  agent/           planned, unit 6
-tests/             mirrors src/, plus guards/ (repository checks), support/ and stack.env
+  agent/           model.py (the model interface: it is asked for its next tool call), loop.py (the
+                   conversation, the step limit and the events), answer.py (the check of
+                   `final_answer`), prompt.py (the system text), trace.py (the events as strict
+                   JSON lines), ollama.py (the one provider, through Ollama's structured output),
+                   profiles.py (the six sets of tools) and tools/, one module for each store:
+                   taxonomy.py, cube.py, graph.py and sql.py, with base.py (the tool type, its two
+                   failures, the cut of a result and of a store's error text, and the check for
+                   half of a surrogate pair)
+  commands/        smoke.py, seed.py, questions.py, ontology.py, graph.py, ask.py
+tests/             mirrors src/, plus guards/ (repository checks), support/ (scripted.py, a model
+                   that replays a script, the baseline and the mutation tools) and stack.env
 cube/model/        cubes/, ten cubes over the tables, and views/, the four views the reference
                    Cube queries ask: sales, order_totals, origin_sales and lot_supply
 compose.yaml       postgres, neo4j, cube
@@ -80,8 +93,9 @@ questions/         dev.toml (18 questions), heldout.toml (9), expected/, one JSO
 `names.py` and `draw.py` for the planted facts, the names and the draws. The generator is pure:
 the same seed gives the same rows.
 
-A test for a planned layer sits in that layer's future directory. `tests/agent/` holds the
-model tool-call check until `src/semantic_lab/agent/` exists.
+A tool receives its connection from the command, cuts its result at 200 rows or 6,000
+characters, whichever comes first, and says so in the result. `agent/` imports `domain/`,
+`graph/` and `semantic/` only, and the command opens every connection and passes it in.
 
 ## When the generator changes
 
@@ -146,6 +160,10 @@ leave them.
 
 - Python 3.13, managed with `uv`. Never `pip`.
 - Every address, port and credential comes from the environment. No default lives in code.
+- A tool sorts each failure into one of two classes: `ToolError` for what the model can act on,
+  which goes back to it as the tool's result, and `ServiceFailure` for a store that does not
+  answer, which ends the run as `service_error`. A tool never lets a credential into either
+  text.
 - Commit on a branch. The message's first line is one plain sentence, and a body may follow
   when the change needs its reasons told. Do not use `--no-verify`.
 - A pull request's description lists, under `Parked`, every review finding left unfixed, with

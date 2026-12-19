@@ -28,3 +28,13 @@ def test_dsn_password_reads_it_from_a_url_and_a_key_value_dsn() -> None:
 
 def test_dsn_password_of_an_unparsable_dsn_is_empty() -> None:
     assert redaction.dsn_password("postgresql://lab:pa%zzword@127.0.0.1:1/lab") == ""
+
+
+def test_blanked_replaces_every_secret_everywhere_in_the_text() -> None:
+    assert redaction.blanked("a hunter2 b hunter2 c s3cret", ["hunter2", "s3cret"]) == (
+        "a *** b *** c ***"
+    )
+
+
+def test_blanked_skips_an_empty_secret_and_keeps_the_rest() -> None:
+    assert redaction.blanked("nothing to hide", ["", "absent"]) == "nothing to hide"

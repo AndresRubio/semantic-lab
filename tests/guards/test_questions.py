@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
 
+from semantic_lab.agent.answer import is_number_text
 from semantic_lab.domain.semantic import SemanticModel
 from semantic_lab.evals import questions
+from semantic_lab.graph import query
 
 DIRECTORY = Path(__file__).resolve().parent.parent.parent / "questions"
 MAX_ROWS = 200
@@ -47,9 +49,23 @@ def test_every_path_question_has_a_cypher_and_no_other_kind_has_one_yet() -> Non
         assert (question.cypher is not None) == (question.kind == "path"), question.id
 
 
+def test_every_reference_cypher_passes_the_refusal_of_graph_query() -> None:
+    for question in dev() + heldout():
+        if question.cypher is not None:
+            assert query.refusal(question.cypher) is None, question.id
+
+
 def test_the_expected_files_are_valid_json_with_a_rows_list() -> None:
     for path in (DIRECTORY / "expected").glob("*.json"):
         assert isinstance(json.loads(path.read_text(encoding="utf-8"))["rows"], list), path.name
+
+
+def test_no_stored_answer_holds_a_text_that_is_a_number_written_out() -> None:
+    # final_answer sends such a text back to the model, so no stored answer may hold one.
+    for question in dev() + heldout():
+        for row in questions.read_expected(DIRECTORY / "expected", question.id):
+            for value in row:
+                assert not (isinstance(value, str) and is_number_text(value)), question.id
 
 
 def test_a_column_whose_stored_answer_holds_a_fraction_names_its_tolerance() -> None:

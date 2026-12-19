@@ -1,12 +1,10 @@
-"""The evaluation questions: their TOML files, their stored answers and the JSON form of a row."""
+"""The evaluation questions: their TOML files and their stored answers."""
 
 import json
 import math
 import tomllib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
-from decimal import Decimal
 from pathlib import Path
 
 KINDS = ("metric", "path", "hierarchy", "mixed")
@@ -249,18 +247,3 @@ def read_expected(directory: Path, question_id: str) -> list[list[object]]:
     if not isinstance(rows, list) or not all(isinstance(row, list) for row in rows):
         raise QuestionError(f"question {question_id}: {path} must hold a rows list of lists")
     return rows
-
-
-def _json_value(value: object) -> object:
-    if isinstance(value, Decimal):
-        return int(value) if value == value.to_integral_value() else float(value)
-    if isinstance(value, date):
-        return value.isoformat()
-    return value
-
-
-def to_json_rows(rows: Iterable[Sequence[object]]) -> list[list[object]]:
-    """Rows as JSON holds them: a whole Decimal is an int, another Decimal a float, a date its
-    ISO text. The reference SQL rounds in the query and a Cube reference to its places, so a
-    Decimal here has a few places at most."""
-    return [[_json_value(value) for value in row] for row in rows]

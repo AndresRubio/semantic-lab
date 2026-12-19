@@ -81,7 +81,12 @@ def counted(driver: neo4j.Driver) -> tuple[dict[str, int], dict[str, int]]:
 
 
 def constraint_names(driver: neo4j.Driver) -> list[str]:
-    return sorted(str(name) for name in values(driver, "SHOW CONSTRAINTS YIELD name RETURN name"))
+    # `query.read` refuses SHOW, so this is a read transaction of the driver itself.
+    with driver.session() as session:
+        names = session.execute_read(
+            lambda tx: [record["name"] for record in tx.run("SHOW CONSTRAINTS YIELD name RETURN name")]
+        )
+    return sorted(str(name) for name in names)
 
 
 def total_nodes(driver: neo4j.Driver) -> object:

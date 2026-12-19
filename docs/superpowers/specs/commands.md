@@ -5,7 +5,9 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
 
 ## The stack
 
-- `cp .env.example .env` [writes]: the owner's first step. `.env` is ignored by git.
+- `cp .env.example .env` [writes]: the owner's first step. `.env` is ignored by git. A `.env`
+  copied before unit 6 lacks the line `SEMANTIC_LAB_POSTGRES_READER_DSN`, and every command that
+  loads the settings stops with `missing setting` until the owner adds it from `.env.example`.
 - `docker compose up -d` [writes]: starts Postgres, Neo4j and Cube on the development ports
   (5440, 7474, 7687, 4000), bound to 127.0.0.1, with the values from `.env`.
 - `uv run --env-file .env python -m semantic_lab.commands.smoke` [read-only]: probes each
@@ -17,7 +19,12 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
 - `uv run --env-file .env python -m semantic_lab.commands.seed` [writes]: loads the four
   taxonomies from `ontology/taxonomy/`, generates the dataset and rebuilds the 17 Postgres
   tables in one transaction, then prints each table's row count. `--seed` changes the
-  generator's seed and `--taxonomy-dir` the folder of `.ttl` files.
+  generator's seed and `--taxonomy-dir` the folder of `.ttl` files. In the same transaction it
+  makes the read-only role that `SEMANTIC_LAB_POSTGRES_READER_DSN` names, when it is missing,
+  sets its password and grants it `select` on the 17 tables: see "The reader role". It exits 1
+  with one `reader:` line, and changes nothing, when that DSN names the user that rebuilds, a
+  superuser, a role that belongs to another role or a reserved name (`public`, `none` or one
+  that starts `pg_`).
 - `uv run --env-file .env python -m semantic_lab.commands.graph` [writes]: rebuilds the graph in
   Neo4j from the Postgres rows and the four taxonomies, so it needs a seeded Postgres and a
   running Neo4j. It runs the three loaders, the reader of the Cube model in `cube/model/` and the
@@ -53,6 +60,27 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
   writes `questions/expected/<id>.json` from the database instead of checking it. It reads
   Postgres alone and opens no Neo4j driver and no HTTP client for Cube, though every setting
   still has to exist because the settings load as a whole.
+
+## The reader role
+
+`sql_query` and the SQL baseline connect as a Postgres role that can only read. The seed command
+makes it in the transaction that rebuilds the tables, because a rebuild drops the tables and a
+plain grant goes with them. The role's name and password come from
+`SEMANTIC_LAB_POSTGRES_READER_DSN`, the setting that is also the address the tools connect to.
+The rebuild sets the password as a SCRAM verifier, so no statement holds it, and states the
+role without superuser, database creation, role creation, replication and row-security bypass
+on every run, with its own settings reset. It is no member of `pg_read_all_data`, because that
+role reads `pg_authid`. It holds `select` on the 17 tables and nothing else the rebuild gives.
+
+By Postgres defaults the role can still connect to the other databases of the server, execute
+the functions granted to `public` and read the catalogs, where it sees the names of the roles
+and no password hash. A grant someone adds by hand outside the 17 tables stays, because the
+rebuild does not revoke it. Outside a read-only transaction the role can also change its own
+password and settings, create temporary tables and create large objects, so the SQL tool keeps
+every statement in a read-only transaction and refuses a connection that is not read-only. It
+also refuses a connection whose role is a superuser, which a read-only transaction does not
+keep from the password hashes and the server's files. Postgres reports `is_superuser` when the
+connection opens, so that check sends no statement.
 
 ## The ontology
 
@@ -95,18 +123,58 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
 
 ## Local models
 
-- `uv run --env-file .env pytest -m model -q` [read-only]: asks the local model for a tool call.
+- `uv run --env-file .env python -m semantic_lab.commands.ask --profile PROFILE "QUESTION"`
+  [writes]: puts one question to one Ollama model under one of six profiles of tools and prints
+  each tool call as it happens. It needs Ollama and the stores of the profile: `sql` needs the
+  seeded Postgres and its reader role, `cube` Cube, `graph` the rebuilt graph in Neo4j, and
+  `cube+taxonomy`, `full` and `full+sql` the stores of their parts (`full` is the taxonomy, Cube
+  and the graph, and `full+sql` adds the SQL tools). A profile opens only its own stores, and
+  every setting still has to exist because the settings load as a whole. `--profile` is
+  required. `--model` names the Ollama model and defaults to `SEMANTIC_LAB_MODEL`.
+  `--columns a,b` names the columns of the answer in order, which the model is told and the
+  answer's width is held to. `--max-steps` sets the most tool calls of a run and defaults to 10.
+  `--ontology-dir` changes the folder of the taxonomies, the ontology and the mapping. The
+  question is typed as it is. The run blanks every password and secret of the settings wherever
+  it appears, so before it opens anything the command refuses a setting whose secret is shorter
+  than 8 characters, with one line that names the setting and none of its value. An empty DSN
+  password holds no secret and passes. A reader role the server refuses, for a wrong password or
+  a role that does not exist, gets one line that ends with the hint that the seed command makes
+  the role, and any other failure to connect gets the line alone. The SQL tools refuse a
+  connection whose role is a superuser, so a reader DSN that names one, such as the owner `lab`
+  that the Postgres container makes, ends the run as `service_error` at the first `sql_query`.
+  Each call prints one line, such as `1  cube_meta {}  ok  4584 chars  model 1.2s  tool 0.1s`,
+  with a count such as `5 rows` in place of the characters when the result has rows, followed by
+  `, cut` when a tool cut it. A run that ends in an answer prints
+  `answered in 3 steps, 17.2s`, one JSON line for each row, the model's one-sentence
+  explanation and the trace path. Any other outcome (`step_limit`, `no_call`,
+  `repeated_call`, `context_full`, `model_error` or `service_error`) prints
+  `<outcome>: <detail>` on stderr and the trace path on stdout. The trace is one JSON line for
+  each event, `start`, one `call` for each step and `end`, in a new file, `traces/<time>-<profile>.jsonl`
+  unless `--trace` names another. A path that exists is refused, `traces/` is ignored by git, and
+  a trace holds the size of each tool result, never the rows a tool returned, and no credential. The command
+  leaves the model in Ollama's memory until Ollama's own keep-alive ends. It exits 0 for an
+  answer and 1 for every other outcome, for a store, a file or Ollama that fails before the run
+  with one line on stderr, for an exception no tool or model expected and for an interrupt, and
+  2 for a bad argument, a missing setting, a secret shorter than 8 characters or a trace path
+  that exists.
+- `uv run --env-file .env pytest -m model -q` [read-only]: asks the local model for its first
+  tool call of a question, through the agent's own request, and unloads the model afterwards.
   It needs Ollama running with the model named in `.env`, and no Docker stack.
 - `uv run --env-file tests/stack.env python -m tests.support.sql_baseline --reply fenced --out runs.jsonl MODEL...`
   [writes]: asks each Ollama model named for one SQL query for each development question, once
   for each of the seeds 7, 8 and 9, runs the query in a read-only transaction and scores its
   rows against the stored answer. The model answers once and sees no error, so this is no agent.
-  It needs Ollama and a seeded Postgres. The query runs with the role of the settings, a
-  superuser on the test stack, and the read-only transaction keeps it from writing but not from
-  reading whatever the server can, so run it against a throwaway stack only and read a file
-  of runs before committing it. It writes one line for each run to the `--out` file,
-  which must not exist, and prints one line for each model at the end. `--reply json` takes the
-  query through Ollama's structured output where `fenced` takes it from a ```` ```sql ```` block.
+  It needs Ollama and a seeded Postgres with its reader role. The request goes through
+  `agent.ollama.chat` and the query through the `sql_query` code of the agent, as the reader
+  role of `SEMANTIC_LAB_POSTGRES_READER_DSN` in a read-only transaction. That role is refused
+  the password hashes and the server's files and writes nothing, and it reads the 17 tables
+  whole, so a file of runs holds rows of the data: run it against a throwaway stack only and
+  read a file of runs before committing it. A result of more than 200 rows or 6,000 characters
+  is a `wrong_rows` run with no rows. A reader DSN whose role is a superuser makes every run an
+  `sql_error` with `postgres: the connection's role is a superuser`. It writes one line for each
+  run to the `--out` file, which must not exist, and prints one line for each model at the end.
+  `--reply json` takes the query through Ollama's structured output where `fenced` takes it from
+  a ```` ```sql ```` block.
   It never asks the held-out questions, and `--questions-dir` changes the folder of the
   question files. Each model is asked to leave Ollama's memory when its questions are asked.
   A run that is cut short still prints the line of each model asked, marked `cut short`, and
@@ -118,7 +186,9 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
   The runs behind the figures in `measured-facts.md` are in `questions/baseline/`. They were
   made on 2026-12-09 over the 8 development questions of that day, and the three models took
   about 40 minutes for both reply forms. The tool now asks the 18 development questions, so a
-  new run is no like-for-like repeat of those.
+  new run is no like-for-like repeat of those. The text of `metric-organic-lots-2025` was also
+  reworded on 2026-12-17, so a new run's prompt for that question differs from the record's.
+  The files there are dated records, and nothing rewrites them.
 
 ## The instructions themselves
 

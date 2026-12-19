@@ -11,7 +11,7 @@ and sells bags to cafés.
 
 ## Status
 
-Units 1 to 5 are built. `docker compose up -d` starts Postgres, Neo4j and Cube on the
+Units 1 to 6 are built. `docker compose up -d` starts Postgres, Neo4j and Cube on the
 development ports, and a smoke command checks that each one answers. A seeded generator
 produces the Cumbre Coffee dataset (15 cooperatives, 600 lots, 20,000 orders and 60,000 order
 lines), and `python -m semantic_lab.commands.seed` loads it into Postgres along with the four
@@ -40,7 +40,10 @@ with no database.
 The scorer of the evaluation is built ahead of its unit, and a first measurement uses it: see
 "A first result" below.
 
-Two units remain, from "Order of work" in the design: the agent (6) and the evaluation (7).
+One unit remains, from "Order of work" in the design: the evaluation (7), which will run every
+question under every profile and model and write the report. Unit 6 built the agent: one
+command asks one local model one question under one of six profiles of tools, and prints each
+tool call as it happens.
 
 ## Run it
 
@@ -111,6 +114,37 @@ Both return 96. The SQL has to state that a certification with no end date still
 harvest. The Cube query names the dimension `organic_at_harvest`, and the rule is written once,
 in the cube of the lots.
 
+The `ask` command puts one question to one model. Its profiles are `sql`, `cube`, `graph`,
+`cube+taxonomy`, `full` and `full+sql`, and a profile holds the tools of its stores and
+`final_answer`. With the stack seeded, the graph rebuilt and Ollama up, this asks the revenue
+question of the development set under the `cube` profile. The arguments of the calls are cut
+at 200 characters, and the `trace:` line names the new file of the run:
+
+```bash
+uv run --env-file .env python -m semantic_lab.commands.ask --profile cube --model qwen2.5-coder:7b \
+  --columns quarter,revenue "What was the revenue in 2025 in each quarter? Give the quarter as 2025-Q1 to 2025-Q4 and the revenue in euros, rounded to the cent. Revenue is the sum of the order lines' amounts, by the date of the order."
+```
+
+```text
+1  cube_meta {}  ok  4584 chars  model 0.6s  tool 0.0s
+2  cube_query {"measures": ["origin_sales.revenue"], "dimensions": ["origin_sales.quarter"], "filters": [{"member": "origin_sales.quarter", "operator": "equals", "values": ["2025-Q1", "2025-Q2", "2025-Q3", "2025-Q4...  ok  4 rows  model 11.0s  tool 0.0s
+3  final_answer {"rows": [["2025-Q1", 2382767.28], ["2025-Q2", 2443793.2], ["2025-Q3", 2397331.89], ["2025-Q4", 2389922.37]], "explanation": "The revenue in 2025 by quarter is as follows: Q1 - 2,382,767.28 euros, Q2 ...  ok  model 8.5s  tool 0.0s
+answered in 3 steps, 20.2s
+["2025-Q1", 2382767.28]
+["2025-Q2", 2443793.2]
+["2025-Q3", 2397331.89]
+["2025-Q4", 2389922.37]
+explanation: The revenue in 2025 by quarter is as follows: Q1 - 2,382,767.28 euros, Q2 - 2,443,793.20 euros, Q3 - 2,397,331.89 euros, Q4 - 2,389,922.37 euros.
+trace: traces/20261219-004549-cube.jsonl
+```
+
+Those four rows are the stored answer. Not every run ends like this one. On 2026-12-19 eight
+development questions, each under one profile, were put to `qwen2.5-coder:7b` and to `gemma4`
+once each: `qwen2.5-coder:7b` gave the stored answer for 2 of the 8 and `gemma4` for 5. The
+measured facts hold the sixteen runs with their outcome and steps. The `sql` profile
+connects as a Postgres role that can only read, which the seed command makes, and a `.env`
+copied before unit 6 needs the line `SEMANTIC_LAB_POSTGRES_READER_DSN` from `.env.example`.
+
 `docker compose down` stops the stack and keeps its data. The other commands, with what each one
 writes, are in [`commands.md`](docs/superpowers/specs/commands.md), and the checks are in
 [`AGENTS.md`](AGENTS.md).
@@ -141,8 +175,8 @@ open. It stores the hierarchy of the taxonomies as `BROADER`, so honey and its g
 over it, which a query still has to write. It stores no derived fact, and whether it should
 store that a certification covers a lot is still the owner's decision. Unit 5 writes both rules
 into the semantic layer, each once: the dimension `organic_at_harvest` treats a missing end date
-as open, and a filter on `process.honey` takes its grades. The agent of unit 6 will ask the same
-questions with Cube among its tools. Eight questions with one attempt each describe this
+as open, and a filter on `process.honey` takes its grades. The agent of unit 6 asks the same
+questions with Cube among its tools, and the first figures are in the measured facts. Eight questions with one attempt each describe this
 question set and nothing wider. Every query each model wrote is in
 [`questions/baseline/`](questions/baseline/), and the full figures are in the
 [measured facts](docs/superpowers/specs/measured-facts.md). To run it yourself, with the stack
@@ -152,9 +186,11 @@ seeded, Ollama up and a model pulled:
 uv run --env-file .env python -m tests.support.sql_baseline --reply fenced --out runs.jsonl qwen2.5-coder:7b
 ```
 
-The model's query runs with the database role of your `.env`. A read-only transaction keeps it
-from writing, but it can read whatever that role can, and its rows go into `runs.jsonl`. Run it
-against this lab's own database only.
+The model's query runs as the reader role that the seed command makes, in a read-only
+transaction. That role writes nothing and is refused the password hashes and the server's files,
+but it reads the 17 tables whole, and its rows go into `runs.jsonl`. Run it against this lab's
+own database only. The text of one question, `metric-organic-lots-2025`, was reworded after the
+runs in `questions/baseline/`, so a new run's prompt for it differs.
 
 ## Licence
 

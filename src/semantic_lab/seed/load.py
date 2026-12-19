@@ -1,10 +1,13 @@
 """The Postgres schema of the seed and the loader that rebuilds it in one transaction."""
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from importlib.resources import files
 from typing import Any
 
 import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 
 from semantic_lab.domain.records import DATA_TABLES, Dataset, columns, rows
 from semantic_lab.domain.taxonomy import Taxonomy
@@ -17,8 +20,74 @@ LOCK_TIMEOUT = "5s"
 TABLES: tuple[str, ...] = CONCEPT_TABLES + tuple(table for table, _ in DATA_TABLES)
 
 
+# The hash the server stores for a password. Postgres 14 and later default to it.
+PASSWORD_ALGORITHM = b"scram-sha-256"
+
+
+# Postgres refuses these names for a role, and a failing `create role` would put its statement,
+# with the verifier, in the server's log. The check folds case, which is stricter than the server.
+RESERVED_NAMES = ("public", "none")
+RESERVED_PREFIX = "pg_"
+
+ATTRIBUTES = "nosuperuser nocreatedb nocreaterole noreplication nobypassrls"
+
+
+class ReaderError(Exception):
+    """Why the reader role cannot be used, as one line with no password in it."""
+
+
+@dataclass(frozen=True)
+class Reader:
+    """The read-only role the agent's SQL tool connects as.
+
+    A reader that Postgres would refuse by name, or that cannot be sent to it as UTF-8, raises
+    `ReaderError` when it is made, so no statement runs for it.
+    """
+
+    name: str
+    password: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        folded = self.name.casefold()
+        if folded in RESERVED_NAMES or folded.startswith(RESERVED_PREFIX):
+            raise ReaderError("the reader's name is reserved")
+        try:
+            self.name.encode()
+            self.password.encode()
+        except UnicodeEncodeError:
+            raise ReaderError("the reader's name or password cannot be encoded") from None
+
+
+def reader_of(dsn: str) -> Reader:
+    """The user and the password a DSN names.
+
+    The driver's parse error quotes the DSN, and a DSN can hold a password, so no message here
+    quotes anything of it.
+    """
+    try:
+        parts = conninfo_to_dict(dsn)
+    except (psycopg.ProgrammingError, UnicodeEncodeError):
+        raise ReaderError("the reader DSN cannot be parsed") from None
+    name, password = parts.get("user"), parts.get("password")
+    if not name:
+        raise ReaderError("the reader DSN names no user")
+    if not password:
+        raise ReaderError("the reader DSN names no password")
+    return Reader(str(name), str(password))
+
+
 def _schema() -> str:
     return files("semantic_lab.seed").joinpath("schema.sql").read_text(encoding="utf-8")
+
+
+def tables_sql() -> str:
+    """schema.sql from its first `create table` on: what a reader of the tables needs.
+
+    The drop statement before it, and the comment above that, tell the rebuild how to start and
+    say nothing a reader of the tables can use.
+    """
+    text = _schema()
+    return text[text.index("create table") :]
 
 
 def _copy(
@@ -35,21 +104,71 @@ def _copy(
     return count
 
 
+def _admit(cursor: psycopg.Cursor[Any], reader: Reader) -> None:
+    """Make the reader role when it is missing, set its password and grant it `select` on the
+    17 tables.
+
+    The drop of the tables takes their grants with it, so every rebuild grants again. The
+    password goes in as a SCRAM verifier made on the client: `create role` is a utility
+    statement that takes no parameters, so a clear password would sit in the statement text and
+    in the server's log when the statement fails. `pg_read_all_data` would be shorter, but it
+    reads `pg_authid`. A role that exists already keeps no right it was given by attribute or by
+    setting: both statements spell the attributes out and `reset all` clears the role's own
+    settings. A membership was granted by someone else, so the rebuild refuses it instead of
+    revoking it.
+    """
+    row = cursor.execute(
+        "select current_user = %(name)s, "
+        "coalesce((select rolsuper from pg_roles where rolname = %(name)s), false), "
+        "exists (select 1 from pg_roles where rolname = %(name)s), "
+        "exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.member "
+        "where r.rolname = %(name)s)",
+        {"name": reader.name},
+    ).fetchone()
+    if row is None:
+        raise ReaderError("the server did not say whether the reader exists")
+    own, superuser, exists, member = row
+    if own:
+        raise ReaderError("the reader is the user that rebuilds the tables")
+    if superuser:
+        raise ReaderError("the reader is a superuser")
+    if member:
+        raise ReaderError("the reader is a member of another role")
+    verifier = cursor.connection.pgconn.encrypt_password(
+        reader.password.encode(), reader.name.encode(), PASSWORD_ALGORITHM
+    ).decode()
+    name = sql.Identifier(reader.name)
+    login = sql.SQL(f"login {ATTRIBUTES} password {{}}").format(sql.Literal(verifier))
+    if exists:
+        cursor.execute(sql.SQL("alter role {} {}").format(name, login))
+        cursor.execute(sql.SQL("alter role {} reset all").format(name))
+    else:
+        cursor.execute(sql.SQL("create role {} {}").format(name, login))
+    cursor.execute(
+        sql.SQL("grant select on {} to {}").format(
+            sql.SQL(", ").join(sql.Identifier(table) for table in TABLES), name
+        )
+    )
+
+
 def rebuild(
-    connection: psycopg.Connection[Any], taxonomy: Taxonomy, dataset: Dataset
+    connection: psycopg.Connection[Any], taxonomy: Taxonomy, dataset: Dataset, reader: Reader
 ) -> dict[str, int]:
-    """Drop and recreate the 17 tables and fill them, all in one transaction.
+    """Drop and recreate the 17 tables, admit the reader and fill them, all in one transaction.
 
     A failure part way rolls everything back, so the previous rows stay. A session that holds a
     lock on one of the tables makes the rebuild fail after `LOCK_TIMEOUT` instead of waiting,
     and a view or foreign key outside the 17 tables makes the drop fail instead of vanishing. On
     a connection that already has a transaction open, the rebuild runs as a savepoint of that
-    transaction.
+    transaction. The role, its password and its grants are part of the transaction, so a
+    failure leaves the role as it was. A reader that is the connection's own user or a superuser
+    raises `ReaderError` and nothing changes.
     """
     counts: dict[str, int] = {}
     with connection.transaction(), connection.cursor() as cursor:
         cursor.execute(f"set local lock_timeout = '{LOCK_TIMEOUT}'")
         cursor.execute(_schema())
+        _admit(cursor, reader)
         counts["concept"] = _copy(
             cursor,
             "concept",

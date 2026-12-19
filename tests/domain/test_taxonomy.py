@@ -1,7 +1,7 @@
 import pytest
 
 from semantic_lab.domain.errors import TaxonomyError
-from semantic_lab.domain.taxonomy import Concept, build_taxonomy
+from semantic_lab.domain.taxonomy import Concept, Taxonomy, build_taxonomy
 
 
 def concept(
@@ -88,3 +88,32 @@ def test_build_refuses(case: str) -> None:
     concepts, named = CASES[case]
     with pytest.raises(TaxonomyError, match=named):
         build_taxonomy(concepts)
+
+
+SEARCHES = {
+    "fruity": ("flavour.fruity",),
+    "fruit": ("flavour.fruity", "flavour.stone-fruit"),
+    "lavado": ("process.washed",),
+    "wet process": ("process.washed",),
+    "beneficio humedo": ("process.washed",),
+    "  AFRUTADO ": ("flavour.fruity",),
+    "citrico": ("flavour.citrus",),
+    "miel": ("flavour.honey", "process.honey"),
+    "honey": (
+        "flavour.honey",
+        "process.black-honey",
+        "process.honey",
+        "process.red-honey",
+        "process.yellow-honey",
+    ),
+    "natural": ("process.anaerobic-natural", "process.natural"),
+    "fruity coffees from Africa": ("flavour.fruity", "geo.africa"),
+    "": (),
+    "   ": (),
+    "zzz": (),
+}
+
+
+@pytest.mark.parametrize("text", SEARCHES)
+def test_search_finds_concepts_by_any_label(taxonomy: Taxonomy, text: str) -> None:
+    assert keys(taxonomy.search(text)) == SEARCHES[text]

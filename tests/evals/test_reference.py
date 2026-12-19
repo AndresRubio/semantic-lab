@@ -5,7 +5,8 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from semantic_lab.evals.questions import CubeReference, Question, QuestionError, to_json_rows
+from semantic_lab.domain.values import to_json_rows
+from semantic_lab.evals.questions import CubeReference, Question, QuestionError
 from semantic_lab.evals.reference import arrange, from_cube, run_sql, sort_rows
 
 

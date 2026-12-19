@@ -9,7 +9,7 @@ from typing import TextIO
 
 import psycopg
 
-from semantic_lab import config, pg
+from semantic_lab import config, pg, redaction
 from semantic_lab.domain.errors import GenerationError, TaxonomyError
 from semantic_lab.rdf.taxonomy import load_taxonomy
 from semantic_lab.seed import load
@@ -40,17 +40,26 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     except (GenerationError, TaxonomyError) as error:
         err.write(f"seed: {error}\n")
         return 1
+    try:
+        reader = load.reader_of(settings.postgres_reader_dsn)
+    except load.ReaderError as error:
+        err.write(f"reader: {error}\n")
+        return 1
     dsn = settings.postgres_dsn
+    secrets = [redaction.dsn_password(dsn), reader.password]
     try:
         connection = pg.connect(dsn)
     except pg.ConnectError as error:
-        err.write(f"postgres: {error}\n")
+        err.write(f"postgres: {redaction.blanked(str(error), secrets)}\n")
         return 1
     try:
         with connection:
-            counts = load.rebuild(connection, taxonomy, dataset)
+            counts = load.rebuild(connection, taxonomy, dataset, reader)
+    except load.ReaderError as error:
+        err.write(f"reader: {redaction.blanked(str(error), secrets)}\n")
+        return 1
     except psycopg.Error as error:
-        err.write(f"postgres: {pg.detail(error, dsn)}\n")
+        err.write(f"postgres: {redaction.detail(error, secrets)}\n")
         return 1
     for table in load.TABLES:
         out.write(f"{table}  {counts[table]}\n")

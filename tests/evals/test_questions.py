@@ -1,5 +1,3 @@
-from datetime import date
-from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -285,17 +283,6 @@ def test_load_refuses_a_file_that_is_not_toml(tmp_path: Path) -> None:
 def test_load_refuses_a_file_that_does_not_exist(tmp_path: Path) -> None:
     with pytest.raises(QuestionError, match="missing.toml"):
         questions.load(tmp_path / "missing.toml")
-
-
-def test_to_json_rows() -> None:
-    rows = questions.to_json_rows(
-        [[Decimal("12.50"), Decimal("3"), Decimal("3.000"), date(2025, 3, 18), "Peru", 7]]
-    )
-
-    assert rows == [[12.5, 3, 3, "2025-03-18", "Peru", 7]]
-    assert type(rows[0][0]) is float
-    assert type(rows[0][1]) is int
-    assert type(rows[0][2]) is int
 
 
 def test_read_expected_reads_the_rows(tmp_path: Path) -> None:

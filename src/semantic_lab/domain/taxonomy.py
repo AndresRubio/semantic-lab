@@ -1,7 +1,15 @@
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from semantic_lab.domain.errors import TaxonomyError
+
+
+def fold(text: str) -> str:
+    """Lower case, no accents, one space between words."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    bare = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return " ".join(bare.casefold().split())
 
 
 @dataclass(frozen=True)
@@ -44,6 +52,21 @@ class Taxonomy:
     def leaves(self, scheme: str) -> tuple[Concept, ...]:
         parents = {c.parent_key for c in self.concepts}
         return tuple(c for c in self.in_scheme(scheme) if c.key not in parents)
+
+    def search(self, text: str) -> tuple[Concept, ...]:
+        """The concepts a text names, sorted by key."""
+        needle = fold(text)
+        if not needle:
+            return ()
+        padded = f" {needle} "
+        found: list[Concept] = []
+        for concept in self.concepts:
+            labels = (concept.label_en, concept.label_es, *(alt for _, alt in concept.alt_labels))
+            for label in filter(None, map(fold, labels)):
+                if needle in label or f" {label} " in padded:
+                    found.append(concept)
+                    break
+        return tuple(sorted(found, key=lambda c: c.key))
 
     def closure(self) -> tuple[tuple[str, str, int], ...]:
         """Every (ancestor, descendant, depth) pair, each concept paired with itself at depth 0."""

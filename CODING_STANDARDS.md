@@ -18,13 +18,15 @@ The import directions that hold today, enforced by `tests/guards/test_layers.py`
 | `evals/` | `domain/` | It reads the question files, runs a reference query on a connection it is given and says whether an answer is the stored one. Today it imports nothing from `domain/`, and the rule keeps it from learning how the seed or a loader produced the rows. |
 | `graph/` | `domain/` | It turns the mapping into Cypher and reads the graph through a `neo4j` driver, and it reads the rows through a `psycopg` connection. A command opens both and passes them in, as `evals/` receives its connection, so the layer never learns an address or a credential. |
 | `semantic/` | `domain/` | `model.py` reads the Cube model files into the domain's `SemanticModel`, so `domain/semantic.py` can hold the model against the mapping and the ontology offline. `client.py` is a boundary to one service and holds no domain knowledge: it imports only `token.py` of ours, and a command opens its HTTP client and passes it in, as `evals/` receives its connection. |
+| `agent/` | `domain/`, `graph/` and `semantic/` | The tools run on the stores through the modules that already speak to each one: Cypher through `graph.query.read`, Cube through the client in `semantic/`, and the taxonomy through `domain/`. `agent/tools/sql.py` speaks psycopg itself, on a connection the command opens and passes in. A command opens every connection and passes it in, so `agent/` never learns an address or a credential, and it imports no top-level module (`pg`, `bolt`, `probes`, `redaction`) and no `seed/`, `rdf/` or `commands/`. Only `agent/ollama.py` speaks HTTP and imports `httpx`. `model.py`, `loop.py`, `trace.py`, `prompt.py` and `answer.py` import only the standard library, `domain/`, one another and `agent/tools/base.py`, so the loop imports no provider and no tool, and a second provider needs no change to it. `evals/` may not be imported by `agent/`, because unit 7's runner in `evals/` will import `agent/`. |
 | `commands/` | any layer | A command is an entry point that wires layers together. |
 
 Nothing imports `commands/`, because the layers must not depend on an entry point. The same holds
 for the top-level modules, and `tests/guards/test_layers.py` checks both. A second guard in that
 file keeps the generator pure: inside `seed/`, only `load.py` may import a third-party module, and
-every other module imports only the standard library, `semantic_lab.domain` and `semantic_lab.seed`. `agent/` has no line yet: the unit that adds it settles which packages it
-imports, writes that down here and adds it to the test.
+every other module imports only the standard library, `semantic_lab.domain` and `semantic_lab.seed`. Two more guards in the same file hold the `agent/` row: only `agent/ollama.py` imports
+`httpx`, and the five modules of the loop and its vocabulary import nothing but the standard
+library, `domain/`, one another and `agent/tools/base.py`.
 
 Five modules sit at the top level beside the layer packages: `bolt.py`, `config.py`, `pg.py`,
 `probes.py` and `redaction.py`. `commands/` and the tests import them. The layer packages do not
@@ -57,13 +59,19 @@ variables win over `tests/stack.env`.
 ## Credentials
 
 A probe or tool never puts a credential in a message, a result or an exception text. Those
-strings end up in logs, traces and the model's context.
+strings end up in logs, traces and the model's context. The loop of the agent also blanks every
+secret the command gives it in each event and in each text it shows the model, so a tool needs
+no knowledge of the credentials.
+
+A tool sorts each failure into `ToolError`, which goes back to the model as the tool's result
+because the model can change its call, or `ServiceFailure`, which ends the run as
+`service_error` because a store did not answer. A store's own error text is cut to one line
+first.
 
 ## Tests
 
 - Tests mirror `src/`: the test for `src/semantic_lab/x/y.py` is `tests/x/test_y.py`. A reader
-  finds a test from the code and the code from the test. A test for a planned layer sits in
-  that layer's future directory, as `tests/agent/` does today.
+  finds a test from the code and the code from the test.
 - A module that holds only constants or type definitions (`seed/names.py`, `seed/planted.py`,
   `domain/errors.py`) needs no mirror test file, because the tests of the
   modules that use them cover them.

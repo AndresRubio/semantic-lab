@@ -1,0 +1,45 @@
+"""The JSON form of a value: what a tool shows a model and what a stored answer holds."""
+
+import math
+import sys
+from collections.abc import Iterable, Sequence
+from datetime import date
+from decimal import Decimal
+
+
+def json_value(value: object) -> object:
+    """A whole Decimal as an int, another Decimal as a float, a date as its ISO text, and
+    anything else as it is."""
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
+
+
+def to_json_rows(rows: Iterable[Sequence[object]]) -> list[list[object]]:
+    """Rows as JSON holds them, each value through `json_value`. The reference SQL rounds in
+    the query and a Cube reference to its places, so a Decimal here has a few places at most."""
+    return [[json_value(value) for value in row] for row in rows]
+
+
+def json_safe(value: object) -> object:
+    """A value `to_json_rows` can turn into one `json.dumps` can write.
+
+    A number, a text, a date and a null stay as they are. A number no float can hold becomes
+    its text: an infinity, a NaN and a numeric beyond the largest float, which as a whole
+    number may have more digits than Python agrees to print. So does a type the stored answers
+    never hold, an interval or an array. No stored value equals such a text, so the answer is
+    scored wrong and the run goes on.
+    """
+    if isinstance(value, Decimal):
+        return (
+            value
+            if value.is_finite() and abs(value) <= sys.float_info.max
+            else str(value)
+        )
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if value is None or isinstance(value, bool | int | str | date):
+        return value
+    return str(value)

@@ -60,4 +60,6 @@ def test_a_postgres_without_tables_exits_1_and_leaves_the_graph(
         assert node_count(projected) == before
     finally:
         with psycopg.connect(projected.postgres_dsn) as connection:
-            load.rebuild(connection, taxonomy, dataset)
+            load.rebuild(
+                connection, taxonomy, dataset, load.reader_of(projected.postgres_reader_dsn)
+            )

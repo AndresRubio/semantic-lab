@@ -72,7 +72,7 @@ def from_cube(question: Question, records: Sequence[Mapping[str, object]]) -> li
     Each record maps a member to its value, and the question's Cube reference names the member
     of each column. A number in a column with places is rounded half up to them, as Postgres
     rounds a numeric. A whole number in a column with none becomes an int, as a count does in
-    the SQL's rows, so both kinds of row reach the stored answer through `to_json_rows` alike.
+    the SQL's rows, so both kinds of row reach the stored answer through `values.to_json_rows` alike.
     A null stays None."""
     reference = question.cube
     if reference is None:
