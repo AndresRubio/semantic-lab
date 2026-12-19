@@ -145,8 +145,9 @@ measured facts hold the sixteen runs with their outcome and steps. The `sql` pro
 connects as a Postgres role that can only read, which the seed command makes, and a `.env`
 copied before unit 6 needs the line `SEMANTIC_LAB_POSTGRES_READER_DSN` from `.env.example`.
 
-`docker compose down` stops the stack and keeps its data. [`AGENTS.md`](AGENTS.md) lists every
-command with what it writes.
+`docker compose down` stops the stack and keeps its data. The other commands, with what each one
+writes, are in [`commands.md`](docs/superpowers/specs/commands.md), and the checks are in
+[`AGENTS.md`](AGENTS.md).
 
 ## A first result: SQL from a local model
 
