@@ -17,6 +17,7 @@ from semantic_lab import bolt, config, pg, redaction
 from semantic_lab.agent import answer, loop, ollama, profiles, trace
 from semantic_lab.agent.ollama import Ollama
 from semantic_lab.agent.profiles import PROFILES, Stores
+from semantic_lab.agent.tools import sql as sql_tools
 from semantic_lab.agent.tools.base import ServiceFailure, one_line
 from semantic_lab.agent.trace import Event
 from semantic_lab.domain.errors import MappingError, OntologyError, TaxonomyError
@@ -37,7 +38,12 @@ MIN_SECRET_CHARS = 8
 
 
 class _Refused(Exception):
-    """A store or a file the profile needs that cannot be used, as the one line to print."""
+    """A store or a file the profile needs that cannot be used, as the one line to print. `code`
+    is what the command exits with: 2 when a setting is what is wrong."""
+
+    def __init__(self, line: str, code: int = 1) -> None:
+        super().__init__(line)
+        self.code = code
 
 
 def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) -> int:
@@ -67,7 +73,7 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
                 tools = profiles.build(args.profile, stores)
             except _Refused as refused:
                 err.write(f"{_printable(redaction.blanked(str(refused), hidden))}\n")
-                return 1
+                return refused.code
             except ServiceFailure as failure:
                 err.write(f"{_printable(redaction.blanked(str(failure), hidden))}\n")
                 return 1
@@ -203,6 +209,10 @@ def _open(profile: str, directory: Path, settings: config.Settings, stack: ExitS
         except pg.ConnectError as error:
             raise _Refused(f"postgres: {error}") from None
         stack.callback(connection.close)
+        try:
+            sql_tools.check_connection(connection)
+        except ServiceFailure as failure:  # no query may run as the role the setting names
+            raise _Refused(str(failure), code=2) from None
         tables = load.tables_sql()
     return Stores(
         taxonomy=taxonomy,

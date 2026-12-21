@@ -69,9 +69,11 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
 makes it in the transaction that rebuilds the tables, because a rebuild drops the tables and a
 plain grant goes with them. The role's name and password come from
 `SEMANTIC_LAB_POSTGRES_READER_DSN`, the setting that is also the address the tools connect to.
-The rebuild sets the password as a SCRAM verifier, so no statement holds it, and states the
-role without superuser, database creation, role creation, replication and row-security bypass
-on every run, with its own settings reset. It is no member of `pg_read_all_data`, because that
+The rebuild sets the password as a SCRAM verifier, so no statement holds it. A role that exists
+already loses its own settings and any database creation, role creation, replication and
+row-security bypass it was given. An owner that is no superuser can take away only the ones it
+holds itself, and for another one the rebuild stops with
+`reader: the reader holds a right the owner cannot take away`. It is no member of `pg_read_all_data`, because that
 role reads `pg_authid`. It holds `select` on the 17 tables and nothing else the rebuild gives.
 
 By Postgres defaults the role can still connect to the other databases of the server, execute
@@ -147,8 +149,9 @@ connection opens, so that check sends no statement.
   password holds no secret and passes. A reader role the server refuses, for a wrong password or
   a role that does not exist, gets one line that ends with the hint that the seed command makes
   the role, and any other failure to connect gets the line alone. The SQL tools refuse a
-  connection whose role is a superuser, so a reader DSN that names one, such as the owner `lab`
-  that the Postgres container makes, ends the run as `service_error` at the first `sql_query`.
+  connection whose role is a superuser, so under `sql` and `full+sql` a reader DSN that names one,
+  such as the owner `lab` that the Postgres container makes, ends the command before the model is
+  asked, with `postgres: the connection's role is a superuser`.
   Each call prints one line, such as `1  cube_meta {}  ok  4584 chars  model 1.2s  tool 0.1s`,
   with a count such as `5 rows` in place of the characters when the result has rows, followed by
   `, cut` when a tool cut it. A run that ends in an answer prints
@@ -165,8 +168,8 @@ connection opens, so that check sends no statement.
   leaves the model in Ollama's memory until Ollama's own keep-alive ends. It exits 0 for an
   answer and 1 for every other outcome, for a store, a file or Ollama that fails before the run
   with one line on stderr, for an exception no tool or model expected and for an interrupt, and
-  2 for a bad argument, a missing setting, a secret shorter than 8 characters or a trace path
-  that exists.
+  2 for a bad argument, a missing setting, a secret shorter than 8 characters, a reader DSN whose
+  role is a superuser under a profile with the SQL tools or a trace path that exists.
 - `uv run --env-file .env pytest -m model -q` [read-only]: asks the local model for its first
   tool call of a question, through the agent's own request, and unloads the model afterwards.
   It needs Ollama running with the model named in `.env`, and no Docker stack.

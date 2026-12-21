@@ -32,7 +32,14 @@ RESERVED_PREFIX = "pg_"
 # How grave an error must be for the server's log to hold the statement that met it.
 STATEMENT_LOG = "log_min_error_statement"
 
-ATTRIBUTES = "nosuperuser nocreatedb nocreaterole noreplication nobypassrls"
+# The rights a role holds by attribute, each with the word that takes it away. A superuser is
+# refused before, and a new role has none of them.
+ATTRIBUTES = (
+    ("rolcreatedb", "nocreatedb"),
+    ("rolcreaterole", "nocreaterole"),
+    ("rolreplication", "noreplication"),
+    ("rolbypassrls", "nobypassrls"),
+)
 
 
 class ReaderError(Exception):
@@ -116,8 +123,7 @@ def _admit(cursor: psycopg.Cursor[Any], reader: Reader) -> None:
     statement that takes no parameters, so a clear password would sit in the statement text and
     in the server's log when the statement fails. `pg_read_all_data` would be shorter, but it
     reads `pg_authid`. A role that exists already keeps no right it was given by attribute or by
-    setting: both statements spell the attributes out and `reset all` clears the role's own
-    settings. A membership was granted by someone else, so the rebuild refuses it instead of
+    setting: `_clear_attributes` takes the first away and `reset all` the second. A membership was granted by someone else, so the rebuild refuses it instead of
     revoking it, and it refuses a right on any other object, or the ownership of one, the same way.
 
     `pg_shdepend` holds a row for each object of the server whose access list names a role, and
@@ -150,8 +156,9 @@ def _admit(cursor: psycopg.Cursor[Any], reader: Reader) -> None:
         reader.password.encode(), reader.name.encode(), PASSWORD_ALGORITHM
     ).decode()
     name = sql.Identifier(reader.name)
-    login = sql.SQL(f"login {ATTRIBUTES} password {{}}").format(sql.Literal(verifier))
+    login = sql.SQL("login password {}").format(sql.Literal(verifier))
     if exists:
+        _clear_attributes(cursor, reader.name)
         _run_unlogged(cursor, sql.SQL("alter role {} {}").format(name, login))
         cursor.execute(sql.SQL("alter role {} reset all").format(name))
     else:
@@ -161,6 +168,28 @@ def _admit(cursor: psycopg.Cursor[Any], reader: Reader) -> None:
             sql.SQL(", ").join(sql.Identifier(table) for table in TABLES), name
         )
     )
+
+
+def _clear_attributes(cursor: psycopg.Cursor[Any], name: str) -> None:
+    """Take from an existing role each right it holds by attribute, or raise `ReaderError`.
+
+    Postgres lets an owner that is no superuser name only the attributes it holds itself, even to
+    take one away, so the statement names the ones the role has and there is none when it has none.
+    """
+    held = cursor.execute(
+        sql.SQL("select {} from pg_roles where rolname = {}").format(
+            sql.SQL(", ").join(sql.Identifier(column) for column, _ in ATTRIBUTES),
+            sql.Literal(name),
+        )
+    ).fetchone()
+    assert held is not None  # the caller found the role
+    clear = [word for has, (_, word) in zip(held, ATTRIBUTES, strict=True) if has]
+    if not clear:
+        return
+    try:
+        cursor.execute(sql.SQL(f"alter role {{}} {' '.join(clear)}").format(sql.Identifier(name)))
+    except psycopg.errors.InsufficientPrivilege:
+        raise ReaderError("the reader holds a right the owner cannot take away") from None
 
 
 def _run_unlogged(cursor: psycopg.Cursor[Any], statement: sql.Composed) -> None:

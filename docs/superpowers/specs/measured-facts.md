@@ -826,12 +826,18 @@ scripts that were not kept, so each entry says which test holds it.
   `test_a_role_statement_that_fails_leaves_no_verifier_in_the_servers_log` checks by reading the
   container's log. The setting does not reach `log_statement`, which logs a statement before it
   runs and is off by default.
-- An owner that is no superuser, with `createrole`, rebuilt a database of its own once, and
-  `test_an_owner_that_may_not_change_the_servers_log_still_rebuilds` holds that. Its second rebuild
-  failed with `permission denied to alter role`, because `alter role ... nosuperuser` takes a
-  superuser, and the log then held the verifier. With `grant set on parameter
+- An owner that is no superuser, with `createrole` and a database of its own, rebuilt it once and
+  failed the second time with `permission denied to alter role`: Postgres 17 lets such an owner name
+  only the attributes it holds itself in `alter role`, even to take one away, and the statement named
+  all five. In `create role` it may name each one that is off. The rebuild now names only the
+  attributes the reader has, and `test_an_owner_that_is_no_superuser_rebuilds_again_and_again` in
+  `tests/seed/test_load_db.py` holds a second rebuild. A reader given `createdb`, `replication` or
+  `bypassrls` by a superuser is refused, and
+  `test_a_reader_with_a_right_the_owner_cannot_take_away_is_refused_and_left_as_it_was` holds that.
+- When an `alter role` with the verifier fails for an owner that may not set
+  `log_min_error_statement`, the log holds the verifier. With `grant set on parameter
   log_min_error_statement` to that owner, the same failure left none in the log. No test holds
-  the second rebuild.
+  either.
 
 ### Facts from the spike of 2026-12-18
 

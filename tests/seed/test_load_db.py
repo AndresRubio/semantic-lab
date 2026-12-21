@@ -540,23 +540,64 @@ def test_the_setting_of_the_servers_log_is_put_back_after_the_role_statement(
     assert kept == ("warning",)
 
 
-def test_an_owner_that_may_not_change_the_servers_log_still_rebuilds(
-    seeded: Settings, taxonomy: Taxonomy, dataset: Dataset
-) -> None:
-    own = make_conninfo(
-        seeded.postgres_dsn, dbname="lab_built", user="lab_builder", password="builder-password"
-    )
+@pytest.fixture
+def builder(seeded: Settings) -> Iterator[str]:
+    """The DSN of an owner that is no superuser: a role with `createrole` and a database of its
+    own. Its database, itself and the reader `lab_low` its rebuilds make are gone afterwards."""
     with psycopg.connect(seeded.postgres_dsn, autocommit=True) as owner:
         owner.execute("create role lab_builder login createrole password 'builder-password'")
         owner.execute("create database lab_built owner lab_builder")
         try:
-            with psycopg.connect(own) as connection:
-                load.rebuild(connection, taxonomy, dataset, load.Reader("lab_low", "low-password"))
-            with _as_reader(
-                seeded, dbname="lab_built", user="lab_low", password="low-password"
-            ) as reader:
-                assert reader.execute("select count(*) from lot").fetchone() == (600,)
+            yield make_conninfo(
+                seeded.postgres_dsn,
+                dbname="lab_built",
+                user="lab_builder",
+                password="builder-password",
+            )
         finally:
             owner.execute("drop database lab_built")
             _drop_role(seeded, "lab_low")
             _drop_role(seeded, "lab_builder")
+
+
+def test_an_owner_that_is_no_superuser_rebuilds_again_and_again(
+    seeded: Settings, taxonomy: Taxonomy, dataset: Dataset, builder: str
+) -> None:
+    for password in ("first-password", "second-password"):
+        with psycopg.connect(builder) as connection:
+            load.rebuild(connection, taxonomy, dataset, load.Reader("lab_low", password))
+
+    with _as_reader(
+        seeded, dbname="lab_built", user="lab_low", password="second-password"
+    ) as reader:
+        assert reader.execute("select count(*) from lot").fetchone() == (600,)
+
+
+@pytest.mark.parametrize("right", ["createdb", "replication", "bypassrls"])
+def test_a_reader_with_a_right_the_owner_cannot_take_away_is_refused_and_left_as_it_was(
+    seeded: Settings, taxonomy: Taxonomy, dataset: Dataset, builder: str, right: str
+) -> None:
+    with psycopg.connect(builder) as connection:
+        load.rebuild(connection, taxonomy, dataset, load.Reader("lab_low", "old-password"))
+    with psycopg.connect(seeded.postgres_dsn, autocommit=True) as superuser:
+        superuser.execute(f"alter role lab_low {right}".encode())
+
+    with psycopg.connect(builder) as connection:
+        with pytest.raises(load.ReaderError) as caught:
+            load.rebuild(connection, taxonomy, dataset, load.Reader("lab_low", "new-password"))
+
+    assert str(caught.value) == "the reader holds a right the owner cannot take away"
+    with _as_reader(seeded, dbname="lab_built", user="lab_low", password="old-password") as reader:
+        assert reader.execute("select count(*) from lot").fetchone() == (600,)
+
+
+def test_an_owner_that_is_no_superuser_takes_away_the_right_it_holds_itself(
+    seeded: Settings, taxonomy: Taxonomy, dataset: Dataset, builder: str
+) -> None:
+    with psycopg.connect(builder) as connection:
+        load.rebuild(connection, taxonomy, dataset, load.Reader("lab_low", "low-password"))
+        connection.execute("alter role lab_low createrole")
+    with psycopg.connect(builder) as connection:
+        load.rebuild(connection, taxonomy, dataset, load.Reader("lab_low", "low-password"))
+        row = connection.execute("select rolcreaterole from pg_roles where rolname = 'lab_low'")
+        assert row.fetchone() == (False,)

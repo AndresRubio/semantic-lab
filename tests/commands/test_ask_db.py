@@ -105,3 +105,18 @@ def test_a_reader_the_server_refuses_names_the_seed_command(
     assert err.getvalue().startswith("postgres: OperationalError: ")
     assert err.getvalue().endswith("; the seed command makes the reader role\n")
     assert changes["password"] not in err.getvalue()
+
+
+def test_a_reader_setting_that_names_the_owner_exits_2_before_the_run(
+    seeded: Settings, tmp_path: Path
+) -> None:
+    env = envfile.read(STACK_ENV)
+    env["SEMANTIC_LAB_POSTGRES_READER_DSN"] = seeded.postgres_dsn
+    trace = tmp_path / "t.jsonl"
+    out, err = io.StringIO(), io.StringIO()
+
+    code = ask.main(["--profile", "sql", "--trace", str(trace), "How many lots?"], env, out, err)
+
+    assert (code, out.getvalue()) == (2, "")
+    assert err.getvalue() == "postgres: the connection's role is a superuser\n"
+    assert not trace.exists()
