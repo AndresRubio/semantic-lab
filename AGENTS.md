@@ -43,8 +43,8 @@ src/semantic_lab/
   config.py        the settings and config.load, the reader's DSN included
   pg.py            opens every Postgres connection, the reader's read-only one included, with a
                    timeout and an error with no credential
-  bolt.py          opens every Neo4j driver, with a timeout, no notifications from the server and
-                   an error with no credential
+  bolt.py          opens every Neo4j driver, with a timeout, no notifications from the server,
+                   no log line of the driver on stderr and an error with no credential
   probes.py        one probe per service
   redaction.py     one detail line for an exception, with no credential in it
   domain/          records.py (the row types), taxonomy.py (Taxonomy), ontology.py (Ontology),

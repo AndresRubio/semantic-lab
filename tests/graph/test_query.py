@@ -2,10 +2,15 @@ from datetime import date
 
 import neo4j
 import pytest
-from neo4j.exceptions import Neo4jError
+from neo4j.exceptions import BrokenRecordError, Neo4jError
+from neo4j.graph import Graph, Node, Path
 from neo4j.time import Date, DateTime
 
 from semantic_lab.graph import query
+
+UNREADABLE = (
+    "a value in the result cannot be read, such as a date before year 1 or after 9999"
+)
 
 
 def test_a_date_becomes_a_native_date() -> None:
@@ -31,7 +36,54 @@ def test_another_temporal_type_names_the_column() -> None:
     with pytest.raises(query.QueryError) as raised:
         query._plain("when", DateTime(2025, 3, 18, 1, 2, 3))
 
-    assert str(raised.value) == "column when holds a DateTime: return its properties"
+    assert str(raised.value) == (
+        "column when holds a DateTime: put toString() around the value, or return one part of it"
+    )
+
+
+def test_a_relationship_says_to_return_its_type_and_properties() -> None:
+    graph = Graph()
+    held = graph.relationship_type("CONTAINS")(graph, "5:x:1", 1, {"kg": 2.5})
+
+    with pytest.raises(query.QueryError) as raised:
+        query._plain("rels", [held])
+
+    assert str(raised.value) == (
+        "column rels holds a relationship: for a relationship r, return type(r) and the "
+        "properties you want by name"
+    )
+
+
+def test_a_path_says_what_a_path_has() -> None:
+    graph = Graph()
+    start, end = (Node(graph, f"4:x:{n}", n, ["Lot"], {}) for n in (1, 2))
+    step = graph.relationship_type("NEXT")(graph, "5:x:1", 1, {})
+    step._start_node, step._end_node = start, end
+
+    with pytest.raises(query.QueryError) as raised:
+        query._plain("p", Path(start, step))
+
+    assert str(raised.value) == (
+        "column p holds a path: for a path p, return length(p), or a list such as "
+        "[n IN nodes(p) | n.code] or [r IN relationships(p) | type(r)]"
+    )
+
+
+@pytest.mark.parametrize("value", [object(), [object()], {"a": [object()]}], ids=["bare", "list", "map"])
+def test_a_value_the_driver_could_not_read_is_said_plainly_with_no_class_name(value: object) -> None:
+    with pytest.raises(query.QueryError) as raised:
+        query._plain("d", value)
+
+    assert str(raised.value) == UNREADABLE
+
+
+def test_a_record_the_driver_could_not_read_is_said_the_same_way() -> None:
+    driver: neo4j.Driver = _FailingDriver(BrokenRecordError("Record contains broken data"))  # type: ignore[assignment]
+
+    with pytest.raises(query.QueryError) as raised:
+        query.read(driver, "RETURN date({year: 10000}) AS d")
+
+    assert str(raised.value) == UNREADABLE
 
 
 def test_a_value_inside_a_list_names_the_column_too() -> None:
@@ -252,7 +304,9 @@ def test_a_column_name_with_a_line_break_keeps_the_error_on_one_line() -> None:
     with pytest.raises(query.QueryError) as raised:
         query._plain("a\nb\r\nc\u2028d", DateTime(2025, 3, 18, 1, 2, 3))
 
-    assert str(raised.value) == "column a b c d holds a DateTime: return its properties"
+    assert str(raised.value) == (
+        "column a b c d holds a DateTime: put toString() around the value, or return one part of it"
+    )
 
 
 class _FailingSession:

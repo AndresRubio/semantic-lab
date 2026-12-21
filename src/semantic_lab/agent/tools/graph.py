@@ -8,7 +8,7 @@ tool has.
 from collections.abc import Mapping
 
 import neo4j
-from neo4j.exceptions import BrokenRecordError, DriverError, Neo4jError
+from neo4j.exceptions import DriverError, Neo4jError
 
 from semantic_lab.agent.model import ToolSpec
 from semantic_lab.agent.tools.base import (
@@ -115,10 +115,6 @@ def _query(driver: neo4j.Driver, arguments: Mapping[str, object]) -> ToolResult:
         result = read(driver, cypher, limit=MAX_ROWS)
     except QueryError as error:
         raise ToolError(cut_error(str(error))) from None
-    except BrokenRecordError:  # the server is fine: a date past the years the driver holds
-        raise ToolError(
-            "a value in the result cannot be read, such as a date before year 1 or after 9999"
-        ) from None
     except DriverError as error:
         # The driver's message can quote the address and the credential in it.
         raise ServiceFailure("neo4j", type(error).__name__) from None

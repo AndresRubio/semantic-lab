@@ -1,3 +1,6 @@
+import logging
+import subprocess
+import sys
 from typing import Any
 
 import neo4j
@@ -93,3 +96,23 @@ def test_detail_blanks_the_password() -> None:
         bolt.detail(RuntimeError(f"bad {PASSWORD}"), PASSWORD)
         == "RuntimeError: bad ***"
     )
+
+
+def test_a_line_the_driver_logs_prints_nothing_and_still_reaches_a_handler_that_is_set_up(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # pytest installs a handler, so what a command would print shows in a process of its own.
+    script = (
+        "import logging\n"
+        "from semantic_lab import bolt\n"
+        "logging.getLogger('neo4j.io').error('a lost connection')\n"
+        "logging.getLogger('another').error('another library')\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+
+    logging.getLogger("neo4j.io").error("a lost connection")
+
+    assert (ran.stderr, ran.returncode) == ("another library\n", 0)
+    assert caplog.messages == ["a lost connection"]

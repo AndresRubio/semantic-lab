@@ -790,8 +790,27 @@ scripts that were not kept, so each entry says which test holds it.
   `test_a_query_that_takes_too_much_memory_is_a_tool_error_and_the_next_one_runs` holds the first.
 - `USE nothere` gets `Neo.ClientError.Database.DatabaseNotFound`, which stays the query's error,
   because the query chose the name.
-- An expression of 3,000 additions, or of 5,000 nested parentheses, got no answer: the driver gave up
-  after 120 s with `ServiceUnavailable`, past the 30 s of the read's timeout. No test holds it.
+- A Cypher expression that nests deep can get no answer. The server's parser overflows its stack,
+  and Neo4j then fails to send the error: `debug.log` says `Unable to send error back to the client`
+  and `payload cannot be null`. The driver waits 120 s for the reply and raises
+  `ServiceUnavailable`, past the 30 s of the read's timeout, so the run ends as a service failure.
+  A limit on the length of the text does not bound it. 1,000 nested parentheses or lists, 2,013
+  characters, got no answer, and neither did 1,400 `NOT` in a row or 5,000 parentheses, while 850
+  conditions joined by `OR`, 8,537 characters, ran in 0.7 s. The depth at which it happens moves:
+  3,000 additions had no answer in one session and ran in 1.0 s in another, and the 1,000
+  parentheses ran in 0.1 s after the server was restarted. The driver, version 6.4.1, has no option
+  for a read timeout. It takes the 120 s from the server, and with
+  `server.bolt.connection_keep_alive` at 15 s on the test stack the wait was 30 s, while a query
+  that ran for 75 s still ended at its own timeout. `compose.yaml` does not set it. No test holds
+  any of this.
+- A lost connection made the driver log a line of its own on stderr. `bolt.py` gives the driver's
+  logger a handler that drops it, and
+  `test_a_neo4j_connection_lost_during_the_run_prints_the_commands_own_line_and_no_other` in
+  `tests/commands/test_questions_db.py` holds that the command prints its one line alone.
+- `toString()` takes a datetime, a duration and a point, and `type(r)`, `length(p)`, `nodes(p)` and
+  `relationships(p)` give what a refused relationship or path holds.
+  `test_a_refused_value_comes_back_when_the_query_does_what_the_refusal_says` in
+  `tests/agent/tools/test_graph_db.py` runs what each refusal suggests.
 - Cube answers HTTP 400 for every failure of its database that was tried, and the text depends on
   whether Cube had reached the database since it started. With Cube's connections ended and then
   the owner's password changed, the role set to `nologin` or the database renamed, a Cube that
