@@ -22,6 +22,12 @@ from semantic_lab.agent.tools.base import (
 from semantic_lab.agent.tools.sql import BUDGET_SECONDS, QUERY, SCHEMA, Rows, read
 
 
+TOO_MANY_DIGITS = (
+    "a value in the result cannot be read, such as a json number of more than 4,300 digits; "
+    "cast it to text"
+)
+
+
 class Clock:
     def __init__(self) -> None:
         self.now = 0.0
@@ -445,6 +451,16 @@ def test_a_value_psycopg_cannot_read_is_a_tool_error() -> None:
     connection.fetch_error = errors.DataError("date too large (after year 10K): 'infinity'")
 
     assert refusal_of(connection) == "DataError: date too large (after year 10K): 'infinity'"
+
+
+def test_a_number_with_more_digits_than_python_reads_is_a_tool_error() -> None:
+    connection = FakeConnection()
+    with pytest.raises(ValueError) as unread:
+        json.loads("1" + "0" * 5000)
+    connection.fetch_error = unread.value
+
+    assert refusal_of(connection) == TOO_MANY_DIGITS
+    assert connection.events[-1] == "rollback"
 
 
 def test_a_value_nested_too_deep_is_a_tool_error() -> None:

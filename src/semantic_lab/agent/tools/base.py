@@ -14,7 +14,7 @@ MAX_ROWS = 200
 MAX_CHARS = 6_000
 # Lists and maps inside lists and maps, so a cell never reaches the recursion limit of json.dumps.
 MAX_DEPTH = 20
-# Python refuses to print an int of more than 4,300 digits, and json.loads to read one.
+# Python refuses to print an int of more than 4,300 digits.
 MAX_INT_BITS = 14_000
 MAX_SHOWN_CHARS = 60
 # A store's error text can quote the whole query or a value of it, so it is cut before the model
@@ -56,10 +56,6 @@ def shown(value: object, depth: int = 0) -> object:
         return {_key_text(key, depth): shown(item, depth + 1) for key, item in value.items()}
     if isinstance(value, list | tuple):
         return [shown(item, depth + 1) for item in value]
-    if isinstance(value, int) and not isinstance(value, bool):
-        if value.bit_length() > MAX_INT_BITS:
-            return f"an integer of {value.bit_length()} bits"
-        return value
     return json_value(json_safe(value))
 
 
@@ -133,6 +129,9 @@ def cut_error(message: str) -> str:
 
 
 def text(body: str) -> ToolResult:
+    """A schema text as the tool shows it, whole at any length. The three there are come from the
+    repository's own files, and a test of each holds it under `MAX_CHARS`: a limit here would
+    end a run over a text the model can read."""
     return ToolResult(text=body, rows=None, cut=False)
 
 

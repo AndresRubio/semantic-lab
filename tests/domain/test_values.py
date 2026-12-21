@@ -39,6 +39,8 @@ def test_to_json_rows() -> None:
         (Decimal("NaN"), "NaN"),
         (Decimal("1E+400"), "1E+400"),
         (Decimal("-1E+400"), "-1E+400"),
+        pytest.param(10**309, "1" + "0" * 309, id="310-digits"),
+        pytest.param(-(10**5000), "-1" + "0" * 5000, id="5001-digits"),
         (float("inf"), "inf"),
         (float("nan"), "nan"),
     ],

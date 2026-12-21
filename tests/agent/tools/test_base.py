@@ -6,9 +6,11 @@ from decimal import Decimal
 
 import pytest
 
+from semantic_lab.agent import answer
 from semantic_lab.agent.model import ToolSpec
 from semantic_lab.agent.tools import base
 from semantic_lab.agent.tools.base import MAX_CHARS, MAX_ROWS, ServiceFailure, ToolError
+from semantic_lab.domain.values import LARGEST_NUMBER
 
 
 def refuse_constant(name: str) -> object:
@@ -201,19 +203,30 @@ def test_negative_zero_is_written_and_read_back() -> None:
     assert loaded["rows"][1] == [0]  # type: ignore[index]
 
 
-def test_an_int_too_large_for_a_float_is_still_one_line_of_json() -> None:
-    huge = 10**400
-    loaded = read(base.table(["a"], [[huge]]).text)
+@pytest.mark.parametrize("digits", [309, 400, 1500])
+def test_a_whole_number_beyond_the_largest_float_is_the_text_of_its_digits(digits: int) -> None:
+    huge = 10**digits
+    loaded = read(base.table(["a", "b", "c"], [[huge, -huge, Decimal(huge)]]).text)
 
-    assert loaded["rows"] == [[huge]]
+    text = "1" + "0" * digits
+    assert loaded["rows"] == [[text, f"-{text}", text]]
 
 
-def test_an_int_with_more_digits_than_python_prints_is_a_text() -> None:
-    loaded = read(base.table(["a"], [[10**5000]]).text)
+@pytest.mark.parametrize(
+    "number",
+    [int(LARGEST_NUMBER), int(LARGEST_NUMBER) + 1, -int(LARGEST_NUMBER), 10**309, 10**5000],
+    ids=["largest", "one-more", "largest-negative", "310-digits", "5001-digits"],
+)
+def test_a_result_shows_a_number_exactly_when_an_answer_may_hold_it(number: int) -> None:
+    loaded = read(base.table(["a"], [[number]]).text)
 
-    cell = loaded["rows"][0][0]  # type: ignore[index]
-    assert isinstance(cell, str)
-    assert len(cell) < 100
+    is_shown = isinstance(loaded["rows"][0][0], int)  # type: ignore[index]
+    try:
+        answer.check({"rows": [[number]], "explanation": "x"}, 1)
+    except ToolError:
+        assert not is_shown
+    else:
+        assert is_shown
 
 
 def test_a_decimal_beyond_the_largest_float_is_a_text() -> None:

@@ -8,13 +8,13 @@ many were. No stored answer holds such a text, so this cannot make a right answe
 
 import math
 import re
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 
 from semantic_lab.agent.model import ToolSpec
 from semantic_lab.agent.tools.base import ToolError
+from semantic_lab.domain.values import LARGEST_NUMBER
 
 SPEC = ToolSpec(
     name="final_answer",
@@ -35,7 +35,7 @@ SPEC = ToolSpec(
 
 # ASCII digits only: `\d` would take the digits of other scripts, which no stored answer holds.
 NUMBER_TEXT = re.compile(r"\s*[+-]?[0-9]+(\.[0-9]+)?\s*")
-TOO_LARGE = f"a number is too large; the largest is {sys.float_info.max!r}"
+TOO_LARGE = f"a number is too large; the largest is {LARGEST_NUMBER!r}"
 
 
 @dataclass(frozen=True)
@@ -102,7 +102,7 @@ def _check_value(value: object) -> None:
         if not math.isfinite(value):
             raise ToolError("a number must be finite")
     elif isinstance(value, int):  # a bool is one too, and stays one
-        if abs(value) > sys.float_info.max:
+        if abs(value) > LARGEST_NUMBER:
             raise ToolError(TOO_LARGE)
     elif value is not None and not isinstance(value, str):
         raise ToolError("a value must be a text, a number, true, false or null")

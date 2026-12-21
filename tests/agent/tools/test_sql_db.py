@@ -418,6 +418,22 @@ ERROR = "error"
 RESULT = "result"
 HOSTILE: list[Any] = [
     pytest.param(5, ERROR, "sql must be a text", id="a-number"),
+    pytest.param(
+        "select ('1' || repeat('0', 5000))::jsonb", ERROR,
+        "a value in the result cannot be read, such as a json number of more than 4,300 digits; "
+        "cast it to text",
+        id="a-json-integer-of-5001-digits",
+    ),
+    pytest.param(
+        "select ('1' || repeat('0', 5000))::jsonb::text as n", RESULT,
+        '{"columns": ["n"], "rows": [["1' + "0" * 5000 + '"]]}',
+        id="a-json-integer-of-5001-digits-as-text",
+    ),
+    pytest.param(
+        "select ('1' || repeat('0', 400))::jsonb as n", RESULT,
+        '{"columns": ["n"], "rows": [["1' + "0" * 400 + '"]]}',
+        id="a-json-integer-past-the-largest-float",
+    ),
     pytest.param({"a": 1}, ERROR, "sql must be a text", id="a-map"),
     pytest.param("", ERROR, "SyntaxError: syntax error at end of input", id="empty"),
     pytest.param("   \n ", ERROR, "SyntaxError: syntax error at end of input", id="blank"),

@@ -99,7 +99,9 @@ questions/         dev.toml (18 questions), heldout.toml (9), expected/, one JSO
 the same seed gives the same rows.
 
 A tool receives its connection from the command, cuts its result at 200 rows or 6,000
-characters, whichever comes first, and says so in the result. `agent/` imports `domain/`,
+characters, whichever comes first, and says so in the result. The largest number a result shows
+and an answer may hold is the largest float, `LARGEST_NUMBER` in `domain/values.py`, and a result
+gives a larger one as the text of its digits. `agent/` imports `domain/`,
 `graph/` and `semantic/` only, and the command opens every connection and passes it in. A model can
 end its own Postgres connection with `pg_terminate_backend`, and the run then ends as
 `service_error`, as it does for any lost connection. The memory one huge cell takes is not bounded,

@@ -828,8 +828,8 @@ scripts that were not kept, so each entry says which test holds it.
   showed Python's text of it before (`{'k': 1.5}`). `[1.50, 2, NaN]` as `numeric[]` comes out as
   `[1.5, 2, "NaN"]`, and a `jsonb` value 1,200 or 5,000 lists deep as 20 lists around
   `"nested too deep"`. The cases of `tests/agent/tools/test_sql_db.py` hold these. A `jsonb` integer of
-  more than 4,300 digits still raises `ValueError` in the driver, which ends the run. No test
-  holds that one.
+  more than 4,300 digits raises `ValueError` in the driver, and the tool tells the model to cast it to
+  text. The same integer written in a Cypher is the server's `integer is too large`.
 - A query cancelled by the timeout and one cancelled by `pg_cancel_backend` have the same SQLSTATE,
   so the tool tells them apart by its own clock. The timeout it sets is rounded up to the
   millisecond, so the server never cancels a query inside the budget.

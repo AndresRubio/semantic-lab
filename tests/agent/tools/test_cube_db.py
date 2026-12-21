@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from semantic_lab.agent.tools import cube as cube_tools
-from semantic_lab.agent.tools.base import Tool, ToolError
+from semantic_lab.agent.tools.base import MAX_CHARS, Tool, ToolError
 from semantic_lab.config import Settings
 from semantic_lab.evals import questions, scorer
 from semantic_lab.semantic.client import HTTP_TIMEOUT_SECONDS, Cube
@@ -40,6 +40,7 @@ def test_cube_meta_lists_the_four_views_and_no_cube(tools: tuple[Tool, Tool]) ->
     ]
     assert "order_lines" not in text
     assert "iri" not in text
+    assert len(text) < MAX_CHARS
 
 
 @pytest.mark.db
