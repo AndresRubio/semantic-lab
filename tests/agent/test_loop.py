@@ -133,6 +133,7 @@ def test_the_call_events_hold_every_field_of_the_trace() -> None:
         "rows": None,
         "chars": len("views..."),
         "cut": False,
+        "read_from_text": None,
         "seconds": 1.0,
         "model_seconds": 0.5,
         "prompt_tokens": 100,
@@ -152,11 +153,31 @@ def test_the_call_events_hold_every_field_of_the_trace() -> None:
         "rows": 1,
         "chars": 0,
         "cut": False,
+        "read_from_text": 0,
         "seconds": 0.0,
         "model_seconds": 0.5,
         "prompt_tokens": 100,
         "output_tokens": 10,
     }
+
+
+def test_a_number_the_model_wrote_as_text_ends_the_run_answered_and_the_event_counts_it() -> None:
+    sent = [["168996"]]
+
+    outcome, events, _ = go([call("final_answer", rows=sent, explanation="Kilograms.")])
+
+    assert (outcome.outcome, outcome.rows, outcome.steps) == ("answered", [[168996]], 1)
+    assert events[1]["read_from_text"] == 1
+    assert events[1]["arguments"] == {"rows": sent, "explanation": "Kilograms."}
+    assert events[-1]["rows"] == [[168996]]
+
+
+def test_a_refused_answer_counts_no_number_read_from_text() -> None:
+    bad = call("final_answer", rows=[["1"], ["2", "3"]], explanation="x")
+
+    _, events, _ = go([bad, FINAL])
+
+    assert (events[1]["ok"], events[1]["read_from_text"]) == (False, None)
 
 
 def test_the_second_request_holds_one_turn_with_the_first_result() -> None:

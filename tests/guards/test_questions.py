@@ -61,7 +61,8 @@ def test_the_expected_files_are_valid_json_with_a_rows_list() -> None:
 
 
 def test_no_stored_answer_holds_a_text_that_is_a_number_written_out() -> None:
-    # final_answer sends such a text back to the model, so no stored answer may hold one.
+    # final_answer reads such a text as its number, which would make a right answer wrong if a
+    # stored answer held the text.
     for question in dev() + heldout():
         for row in questions.read_expected(DIRECTORY / "expected", question.id):
             for value in row:

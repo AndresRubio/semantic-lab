@@ -259,6 +259,7 @@ class _Session:
             rows=attempt.rows,
             chars=len(attempt.text),
             cut=attempt.cut,
+            read_from_text=None if attempt.answer is None else attempt.answer.read_from_text,
             seconds=attempt.seconds,
             model_seconds=reply.seconds,
             prompt_tokens=reply.prompt_tokens,

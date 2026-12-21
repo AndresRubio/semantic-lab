@@ -42,13 +42,16 @@ def call(
     rows: int | None,
     chars: int,
     cut: bool,
+    read_from_text: int | None,
     seconds: float,
     model_seconds: float,
     prompt_tokens: int | None,
     output_tokens: int | None,
 ) -> Event:
     """One step. `seconds` is the tool's time and `model_seconds` the model's, and `chars` the
-    length of what the model was shown."""
+    length of what the model was shown. `read_from_text` is how many values of an accepted
+    `final_answer` the model wrote as a text and the check read as a number, and None for every
+    other call."""
     return {
         "event": "call",
         "step": step,
@@ -59,6 +62,7 @@ def call(
         "rows": rows,
         "chars": chars,
         "cut": cut,
+        "read_from_text": read_from_text,
         "seconds": seconds,
         "model_seconds": model_seconds,
         "prompt_tokens": prompt_tokens,

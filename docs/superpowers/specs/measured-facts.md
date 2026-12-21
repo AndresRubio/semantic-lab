@@ -717,7 +717,7 @@ What the traces show, read run by run:
   call when told to write the number without quotes. The reviewer tried two other wordings of
   that error from a scratch script that was not kept, one naming the corrected value and one
   handing over the corrected rows, and `gemma4:latest` sent the identical call three times under
-  each.
+  each. The rule changed after these runs, on 2026-12-21: see "After the review of unit 6".
 - `gemma4:latest` on `mixed-revenue-of-recalled-lots` read the two recalled lots from the graph
   and then sent one Cube query with two `equals` filters on the same dimension, one lot each.
   Cube returned no rows and the model answered `[]`. Its first Cube query had named a member of
@@ -756,6 +756,19 @@ Not run again here: the figures of the reply-form table of the spike (the form o
 two sizes of `qwen2.5-coder` and `gemma4:latest`, 8 cases each). Their scratch loop was not
 kept, so the table is not repeated in this file. Unit 7's runner is what will give counts by
 profile and model, and its figures will replace the sixteen runs above.
+
+### After the review of unit 6
+
+Measured on 2026-12-21 on the test stack, with Ollama 0.40.25. The probes ran from scratch
+scripts that were not kept, so each entry says which test holds it.
+
+- `final_answer` now reads a number written as text as the number. The command of the table above
+  ran once more for `gemma4:latest` and `hierarchy-kg-fruity-2025` under `cube+taxonomy`, with a
+  seeded Postgres. The model sent `[["168996"]]` again, and the run ended `answered` in 4 steps
+  and 15.0 s with `[[168996]]`, which `scorer.is_correct` takes for the stored answer. The `call`
+  line of the `final_answer` holds `"read_from_text": 1`. One run is no new count for the table.
+  `test_a_number_the_model_wrote_as_text_ends_the_run_answered_and_the_event_counts_it` in
+  `tests/agent/test_loop.py` holds the rule with a scripted model.
 
 ### Facts from the spike of 2026-12-18
 

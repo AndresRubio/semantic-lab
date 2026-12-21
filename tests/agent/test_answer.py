@@ -65,30 +65,53 @@ def test_a_value_that_is_a_list_or_an_object_is_refused(value: object) -> None:
     assert rows_of([[value]]) == "a value must be a text, a number, true, false or null"
 
 
-def test_a_number_written_as_text_is_sent_back_with_the_number() -> None:
-    assert rows_of([["96"]]) == '"96" is a text; write the number 96 without quotes'
-
-
 @pytest.mark.parametrize(
     ("text", "number"),
-    [(" 96 ", "96"), ("+5", "5"), ("007", "7"), ("-3.50", "-3.50"), ("0.50", "0.50")],
+    [
+        ("168996", 168996),
+        (" 96 ", 96),
+        ("\n96\n", 96),
+        ("+5", 5),
+        ("-12", -12),
+        ("007", 7),
+        ("-0", 0),
+        ("0" * 5_000 + "96", 96),
+        ("-3.50", -3.5),
+        ("0.50", 0.5),
+        ("96.0", 96.0),
+        ("2382767.28", 2382767.28),
+    ],
 )
-def test_the_message_for_a_number_text_shows_the_number_to_write(text: str, number: str) -> None:
-    assert rows_of([[text]]) == f'"{text.strip()}" is a text; write the number {number} without quotes'
+def test_a_number_written_as_text_is_read_as_the_number_and_counted(
+    text: str, number: int | float
+) -> None:
+    result = answer.check({"rows": [["Peru", text]], "explanation": EXPLANATION}, 2)
+
+    assert result == Answer(rows=[["Peru", number]], explanation=EXPLANATION, read_from_text=1)
+    assert type(result.rows[0][1]) is type(number)
 
 
-def test_a_number_text_with_a_line_break_gives_a_message_on_one_line() -> None:
-    message = rows_of([["\n96\n"]])
+def test_every_cell_read_from_a_text_is_counted_and_no_other() -> None:
+    rows = [["2025-Q1", "1", 2, "3.5"], ["2025-Q2", 4, None, " 5 "]]
 
-    assert len(message.splitlines()) == 1
-    assert "write the number 96 without quotes" in message
+    result = answer.check({"rows": rows, "explanation": "6"}, 4)
+
+    assert result.rows == [["2025-Q1", 1, 2, 3.5], ["2025-Q2", 4, None, 5]]
+    assert result.explanation == "6"
+    assert result.read_from_text == 3
+    assert rows[0][1] == "1"  # the call keeps what the model wrote
 
 
-def test_a_very_long_number_text_gives_a_short_message() -> None:
-    message = rows_of([["9" * 10_000]])
+@pytest.mark.parametrize("value", ["2025-Q1", "2,382", "1e5", "2025-03-01", "NaN", "٣", "true", ""])
+def test_a_text_that_is_no_number_written_out_stays_a_text(value: str) -> None:
+    result = answer.check({"rows": [[value]], "explanation": EXPLANATION}, 1)
 
-    assert len(message) < 200
-    assert message.endswith("is a text; write the number without quotes")
+    assert result == Answer(rows=[[value]], explanation=EXPLANATION, read_from_text=0)
+
+
+@pytest.mark.parametrize("text", ["9" * 400, "-" + "9" * 10_000, "9" * 400 + ".5"])
+def test_a_number_text_too_large_for_a_float_is_refused_as_the_number_is(text: str) -> None:
+    assert rows_of([[text]]) == rows_of([[10**400]])
 
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])

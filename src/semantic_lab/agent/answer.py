@@ -1,14 +1,17 @@
 """The check of a final answer: the shape the scorer of unit 7 can read, and nothing else.
 
-The check makes no value into another type. A tool shows a number as a JSON number and a date
-as its ISO text, so a model that copies a value hands the scorer the type the stored answer
-has. A text that is a number written out is sent back instead of read as one.
+A tool shows a number as a JSON number and a date as its ISO text, so a model that copies a
+value hands the scorer the type the stored answer has. The check changes the type of one kind of
+value: a text that is a number written out is read as that number, and the answer counts how
+many were. No stored answer holds such a text, so this cannot make a right answer wrong.
 """
 
+import math
 import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 
 from semantic_lab.agent.model import ToolSpec
 from semantic_lab.agent.tools.base import ToolError
@@ -31,14 +34,15 @@ SPEC = ToolSpec(
 )
 
 # ASCII digits only: `\d` would take the digits of other scripts, which no stored answer holds.
-NUMBER_TEXT = re.compile(r"\s*([+-]?)([0-9]+)(\.[0-9]+)?\s*")
-SHOWN_CHARS = 40
+NUMBER_TEXT = re.compile(r"\s*[+-]?[0-9]+(\.[0-9]+)?\s*")
+TOO_LARGE = f"a number is too large; the largest is {sys.float_info.max!r}"
 
 
 @dataclass(frozen=True)
 class Answer:
     rows: list[list[object]]
     explanation: str
+    read_from_text: int = 0  # the values the model wrote as a text and `check` read as a number
 
 
 def is_number_text(text: str) -> bool:
@@ -52,6 +56,7 @@ def check(arguments: Mapping[str, object], width: int | None) -> Answer:
 
     `width` is the number of columns the question names, or None when it names none, and then
     any one width passes. No rows is accepted as given: only the scorer judges an empty answer.
+    A text that is a number written out becomes that number.
     """
     rows = arguments.get("rows")
     if not isinstance(rows, list):
@@ -60,9 +65,17 @@ def check(arguments: Mapping[str, object], width: int | None) -> Answer:
         raise ToolError(
             "each row must be a list of values: [[96]] is one row with one value"
         )
+    checked: list[list[object]] = []
+    read_from_text = 0
     for row in rows:
+        values: list[object] = []
         for value in row:
+            if isinstance(value, str) and is_number_text(value):
+                value = number_of(value)
+                read_from_text += 1
             check_value(value)
+            values.append(value)
+        checked.append(values)
     if len({len(row) for row in rows}) > 1:
         raise ToolError("every row must have the same number of values")
     if width is not None and rows and len(rows[0]) != width:
@@ -71,29 +84,25 @@ def check(arguments: Mapping[str, object], width: int | None) -> Answer:
     explanation = arguments.get("explanation")
     if not isinstance(explanation, str):
         raise ToolError("explanation must be a text")
-    return Answer(rows=[list(row) for row in rows], explanation=explanation)
+    return Answer(rows=checked, explanation=explanation, read_from_text=read_from_text)
+
+
+def number_of(text: str) -> int | float:
+    """The number a text that `is_number_text` accepts writes out, in the two types a stored
+    answer has: an int for a text with no decimal part and a float for one with it."""
+    number = float(text)
+    if math.isinf(number):
+        raise ToolError(TOO_LARGE)
+    # int(text) refuses more than 4,300 digits, and leading zeros count.
+    return number if "." in text else int(Decimal(text))
 
 
 def check_value(value: object) -> None:
-    if isinstance(value, str):
-        found = NUMBER_TEXT.fullmatch(value)
-        if found:
-            raise ToolError(number_text_message(value, found))
-    elif isinstance(value, float):
-        if value != value or value in (float("inf"), float("-inf")):
+    if isinstance(value, float):
+        if not math.isfinite(value):
             raise ToolError("a number must be finite")
     elif isinstance(value, int):  # a bool is one too, and stays one
         if abs(value) > sys.float_info.max:
-            raise ToolError(
-                f"a number is too large; the largest is {sys.float_info.max!r}"
-            )
-    elif value is not None:
+            raise ToolError(TOO_LARGE)
+    elif value is not None and not isinstance(value, str):
         raise ToolError("a value must be a text, a number, true, false or null")
-
-
-def number_text_message(value: str, found: re.Match[str]) -> str:
-    sign, digits, fraction = found.groups()
-    number = f"{sign if sign == '-' else ''}{digits.lstrip('0') or '0'}{fraction or ''}"
-    if len(value.strip()) > SHOWN_CHARS:
-        return f'"{value.strip()[:SHOWN_CHARS]}..." is a text; write the number without quotes'
-    return f'"{value.strip()}" is a text; write the number {number} without quotes'

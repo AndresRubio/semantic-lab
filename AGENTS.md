@@ -68,7 +68,8 @@ src/semantic_lab/
                    (the rows read back from Postgres) and project.py (the rebuild)
   agent/           model.py (the model interface: it is asked for its next tool call), loop.py (the
                    conversation, the step limit and the events), answer.py (the check of
-                   `final_answer`), prompt.py (the system text), trace.py (the events as strict
+                   `final_answer`, which reads a number written as text as the number and counts
+                   it for the trace), prompt.py (the system text), trace.py (the events as strict
                    JSON lines), ollama.py (the one provider, through Ollama's structured output),
                    profiles.py (the six sets of tools) and tools/, one module for each store:
                    taxonomy.py, cube.py, graph.py and sql.py, with base.py (the tool type, its two

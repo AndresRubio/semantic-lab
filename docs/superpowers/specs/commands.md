@@ -151,7 +151,10 @@ connection opens, so that check sends no statement.
   `<outcome>: <detail>` on stderr and the trace path on stdout. The trace is one JSON line for
   each event, `start`, one `call` for each step and `end`, in a new file, `traces/<time>-<profile>.jsonl`
   unless `--trace` names another. A path that exists is refused, `traces/` is ignored by git, and
-  a trace holds the size of each tool result, never the rows a tool returned, and no credential. The command
+  a trace holds the size of each tool result, never the rows a tool returned, and no credential.
+  A value of the final answer that is a number written as text, such as `"96"`, is read as that
+  number, and the `call` line of that `final_answer` counts such values in `read_from_text`,
+  which is null for every other call. The command
   leaves the model in Ollama's memory until Ollama's own keep-alive ends. It exits 0 for an
   answer and 1 for every other outcome, for a store, a file or Ollama that fails before the run
   with one line on stderr, for an exception no tool or model expected and for an interrupt, and
