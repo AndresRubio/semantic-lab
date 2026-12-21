@@ -46,7 +46,9 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
   `DRIFT`, `MISSING` or `ERROR` for each. A question with a `cypher` field, the nine path
   questions, also has its Cypher run in a read transaction once its SQL matches the stored
   answer, so Neo4j has to be up and the graph rebuilt first. A Cypher that disagrees prints
-  `DRIFT <id>  cypher` and one that fails prints `ERROR <id>  cypher: <reason>`. A question with
+  `DRIFT <id>  cypher` and one that fails prints `ERROR <id>  cypher: <reason>`. A Neo4j that
+  fails itself, because it is gone or no longer takes the login, ends the run with one
+  `neo4j: <reason>` line on stderr and exit 1. A question with
   a `[question.cube]` table, the 18 metric, hierarchy and mixed questions, also has its Cube query
   sent to Cube once its SQL, and its Cypher where it has one, match the stored answer, so Cube has
   to be up. Its rows are rounded half up to the places the table gives and compared with the

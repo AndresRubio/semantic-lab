@@ -3,7 +3,7 @@ from datetime import date
 
 import neo4j
 import pytest
-from neo4j.exceptions import ServiceUnavailable
+from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from semantic_lab.agent.tools import graph as graph_tools
 from semantic_lab.agent.tools.base import MAX_CHARS, MAX_ROWS, ServiceFailure, Tool, ToolError
@@ -182,6 +182,28 @@ def test_a_lost_server_is_a_service_failure_that_holds_nothing_of_the_driver_mes
 
     assert str(caught.value) == "neo4j: ServiceUnavailable"
     assert "hunter2" not in repr(caught.value.__cause__)
+    assert caught.value.__cause__ is None
+    assert caught.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    ("code", "name"),
+    [
+        ("Neo.ClientError.Security.Unauthorized", "AuthError"),
+        ("Neo.TransientError.General.DatabaseUnavailable", "DatabaseUnavailable"),
+        ("Neo.DatabaseError.General.UnknownError", "DatabaseError"),
+    ],
+)
+def test_a_failure_the_server_names_is_a_service_failure_with_its_code_and_no_message(
+    schema: GraphSchema, monkeypatch: pytest.MonkeyPatch, code: str, name: str
+) -> None:
+    error = Neo4jError._hydrate_neo4j(code=code, message="user neo4j, password hunter2")
+    tool = query_tool(schema, FakeRead(error), monkeypatch)
+
+    with pytest.raises(ServiceFailure) as caught:
+        tool.run({"cypher": "RETURN 1"})
+
+    assert str(caught.value) == f"neo4j: {name}: {code}"
     assert caught.value.__cause__ is None
     assert caught.value.__suppress_context__
 

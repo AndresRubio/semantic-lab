@@ -8,7 +8,7 @@ tool has.
 from collections.abc import Mapping
 
 import neo4j
-from neo4j.exceptions import BrokenRecordError, DriverError
+from neo4j.exceptions import BrokenRecordError, DriverError, Neo4jError
 
 from semantic_lab.agent.model import ToolSpec
 from semantic_lab.agent.tools.base import (
@@ -122,6 +122,8 @@ def _query(driver: neo4j.Driver, arguments: Mapping[str, object]) -> ToolResult:
     except DriverError as error:
         # The driver's message can quote the address and the credential in it.
         raise ServiceFailure("neo4j", type(error).__name__) from None
+    except Neo4jError as error:  # a query's own fault is a QueryError, so this is the server's
+        raise ServiceFailure("neo4j", f"{type(error).__name__}: {error.code}") from None
     except RecursionError:  # the driver unpacks a value inside a value one call at a time
         raise ToolError("a value in the result holds lists or maps nested too deep") from None
     return table(result.columns, result.rows, more=result.more)

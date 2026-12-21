@@ -18,6 +18,10 @@ def connect(
 ) -> neo4j.Driver:
     """A driver that has answered once, or raise `ConnectError`. The caller closes it.
 
+    The server is told to send no notifications, such as the one for a relationship type the
+    graph does not have. The driver would log each one, and with no log handler set up Python
+    prints it on stderr among a command's own lines.
+
     An address the driver cannot parse fails with a message that quotes it, so that detail
     quotes nothing. The cause is dropped from the chain for the same reason.
     """
@@ -27,6 +31,7 @@ def connect(
             auth=(user, password),
             connection_timeout=timeout,
             max_transaction_retry_time=0,
+            notifications_min_severity=neo4j.NotificationMinimumSeverity.OFF,
         )
     except (ConfigurationError, ValueError) as error:
         raise ConnectError(redaction.unparsable_detail(error, "URI")) from None

@@ -306,3 +306,52 @@ def test_another_refusal_of_the_server_keeps_its_class_and_first_line() -> None:
         query.read(driver, "X")
 
     assert str(raised.value) == "CypherSyntaxError: Invalid input 'X'"
+
+
+SERVICE_CODES = [
+    ("Neo.ClientError.Security.Unauthorized", "AuthError"),
+    ("Neo.ClientError.Security.CredentialsExpired", "ClientError"),
+    ("Neo.ClientError.Security.TokenExpired", "TokenExpired"),
+    ("Neo.ClientError.Security.AuthenticationRateLimit", "ClientError"),
+    ("Neo.TransientError.Database.DatabaseUnavailable", "TransientError"),
+    ("Neo.TransientError.General.DatabaseUnavailable", "DatabaseUnavailable"),
+    ("Neo.TransientError.Transaction.DeadlockDetected", "TransientError"),
+    ("Neo.DatabaseError.General.UnknownError", "DatabaseError"),
+    ("Neo.DatabaseError.Statement.ExecutionFailed", "DatabaseError"),
+]
+
+
+@pytest.mark.parametrize(("code", "name"), SERVICE_CODES)
+def test_a_failure_of_the_server_passes_through_as_the_driver_raised_it(
+    code: str, name: str
+) -> None:
+    error = Neo4jError._hydrate_neo4j(code=code, message="a syntax error, says the text")
+    driver: neo4j.Driver = _FailingDriver(error)  # type: ignore[assignment]
+
+    with pytest.raises(Neo4jError) as raised:
+        query.read(driver, "RETURN 1")
+
+    assert raised.value is error
+    assert type(error).__name__ == name
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "Neo.ClientError.Statement.SemanticError",
+        "Neo.ClientError.Statement.ArithmeticError",
+        "Neo.ClientError.Statement.AccessMode",
+        "Neo.ClientError.Security.Forbidden",
+        "Neo.ClientError.Database.DatabaseNotFound",  # `USE nothere`, which the text chose
+        "Neo.TransientError.General.MemoryPoolOutOfMemoryError",
+        "Neo.TransientError.General.OutOfMemoryError",
+    ],
+)
+def test_what_another_query_would_not_meet_is_a_query_error(code: str) -> None:
+    error = Neo4jError._hydrate_neo4j(code=code, message="the database is unavailable")
+    driver: neo4j.Driver = _FailingDriver(error)  # type: ignore[assignment]
+
+    with pytest.raises(query.QueryError) as raised:
+        query.read(driver, "RETURN 1")
+
+    assert str(raised.value) == f"{type(error).__name__}: the database is unavailable"

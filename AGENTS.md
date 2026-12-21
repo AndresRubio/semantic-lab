@@ -42,7 +42,8 @@ Every package in the tree below exists.
 src/semantic_lab/
   config.py        the settings and config.load, the reader's DSN included
   pg.py            opens every Postgres connection, with a timeout and an error with no credential
-  bolt.py          opens every Neo4j driver, with a timeout and an error with no credential
+  bolt.py          opens every Neo4j driver, with a timeout, no notifications from the server and
+                   an error with no credential
   probes.py        one probe per service
   redaction.py     one detail line for an exception, with no credential in it
   domain/          records.py (the row types), taxonomy.py (Taxonomy), ontology.py (Ontology),
@@ -63,7 +64,8 @@ src/semantic_lab/
                    cube/model/ into a SemanticModel) and token.py (the signed token Cube expects)
   graph/           query.py (read: Cypher in a read transaction with a timeout and a row limit,
                    after the refusal of CALL, LOAD, SHOW, TERMINATE and `\u`, and a query the
-                   timeout stopped said as `the query ran past <timeout> s`), statements.py (the
+                   timeout stopped said as `the query ran past <timeout> s`; a query's own fault
+                   is a `QueryError` and a failure of the server passes through), statements.py (the
                    Cypher texts, the ten constraints and the counts a load must hold), source.py
                    (the rows read back from Postgres) and project.py (the rebuild)
   agent/           model.py (the model interface: it is asked for its next tool call), loop.py (the

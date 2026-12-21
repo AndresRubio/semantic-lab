@@ -13,7 +13,7 @@ def test_the_default_timeout_is_5_seconds() -> None:
     assert bolt.CONNECT_TIMEOUT_SECONDS == 5
 
 
-def test_connect_builds_the_driver_with_the_timeout_and_no_retry(
+def test_connect_builds_the_driver_with_the_timeout_no_retry_and_no_notification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[dict[str, Any]] = []
@@ -35,6 +35,7 @@ def test_connect_builds_the_driver_with_the_timeout_and_no_retry(
             "auth": ("neo4j", PASSWORD),
             "connection_timeout": 2,
             "max_transaction_retry_time": 0,
+            "notifications_min_severity": neo4j.NotificationMinimumSeverity.OFF,
         },
         {"verified": True},
     ]

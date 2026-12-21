@@ -284,3 +284,41 @@ def test_the_next_query_runs_after_a_result_the_driver_could_not_read(
         tools[1].run({"cypher": cypher})
 
     assert run(tools, "RETURN 1 AS n") == {"columns": ["n"], "rows": [[1]]}
+
+
+def test_a_password_changed_during_a_run_is_a_service_failure(
+    projected: Settings, driver: neo4j.Driver, mapping: Mapping, ontology: Ontology
+) -> None:
+    def administer(command: str) -> None:
+        with driver.session(database="system") as session:
+            session.run(command).consume()
+
+    administer("CREATE USER probe SET PASSWORD 'probe-password-1' CHANGE NOT REQUIRED")
+    try:
+        with bolt.connect(projected.neo4j_uri, "probe", "probe-password-1") as own:
+            tool = graph_tools.tools(own, graph_schema(mapping, ontology))[1]
+            assert json.loads(tool.run({"cypher": "RETURN 1 AS n"}).text)["rows"] == [[1]]
+            administer("ALTER USER probe SET PASSWORD 'probe-password-2'")
+            # A connection that logged in stays open, so the pool's one is held and the tool
+            # has to log in again.
+            with own.session() as holding, holding.begin_transaction() as transaction:
+                transaction.run("RETURN 1").consume()
+                with pytest.raises(ServiceFailure) as caught:
+                    tool.run({"cypher": "RETURN 1 AS n"})
+    finally:
+        administer("DROP USER probe")
+
+    assert str(caught.value) == "neo4j: AuthError: Neo.ClientError.Security.Unauthorized"
+
+
+def test_a_query_that_takes_too_much_memory_is_a_tool_error_and_the_next_one_runs(
+    tools: tuple[Tool, Tool],
+) -> None:
+    message = refusal_of(
+        tools,
+        "UNWIND range(1, 1000000000) AS n WITH collect([i IN range(1, 1000) | i + n]) AS c "
+        "RETURN size(c)",
+    )
+
+    assert message.startswith("TransientError: ")
+    assert run(tools, "RETURN 1 AS n") == {"columns": ["n"], "rows": [[1]]}

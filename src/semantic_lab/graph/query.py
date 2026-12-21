@@ -6,13 +6,21 @@ from dataclasses import dataclass
 from datetime import date
 
 import neo4j
-from neo4j.exceptions import Neo4jError
+from neo4j.exceptions import ClientError, Forbidden, Neo4jError
 from neo4j.time import Date
 
 READ_TIMEOUT_SECONDS = 30.0
 # What Neo4j answers when the timeout stops a read (measured on the test stack). Its own text asks
 # the client to retry, which invites a model to send the same query again.
 TIMEOUT_CODE = "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
+# A login the server no longer takes. The driver has a class for some of these codes only.
+SECURITY_PREFIX = "Neo.ClientError.Security."
+# What a query that collects too much gets, though Neo4j files it under the errors to retry
+# (measured on the test stack). A smaller query runs.
+MEMORY_CODES = (
+    "Neo.TransientError.General.MemoryPoolOutOfMemoryError",
+    "Neo.TransientError.General.OutOfMemoryError",
+)
 
 # A read transaction does not stop a procedure call or a file load: `CALL dbms.listConfig()` and
 # `LOAD CSV FROM 'http://...'` both run in one. Neo4j also decodes `\uXXXX` before it parses, so
@@ -67,9 +75,11 @@ def read(
     keyword there becomes a query parameter.
 
     A query the server refuses or stops raises `QueryError`, and one the timeout stopped says
-    `the query ran past <timeout> s` in place of the server's text. Any other driver error, such
-    as a lost connection (`ServiceUnavailable`), passes through as the driver raised it. Its
-    message is the driver's own and can hold a credential, so a caller redacts it with
+    `the query ran past <timeout> s` in place of the server's text. Every other error is a
+    failure of the server and passes through as the driver raised it: a `Neo4jError` such as a
+    login the server no longer takes (`AuthError`) or a database that is not there
+    (`DatabaseUnavailable`), and a `DriverError` such as a lost connection
+    (`ServiceUnavailable`). Its message can hold a credential, so a caller redacts it with
     `bolt.detail`.
     """
 
@@ -105,10 +115,22 @@ def read(
     except Neo4jError as error:
         if error.code == TIMEOUT_CODE:
             raise QueryError(f"the query ran past {timeout:g} s") from None
+        if not _is_of_the_query(error):
+            raise
         first = (error.message or "").splitlines()
         raise QueryError(
             f"{type(error).__name__}: {first[0]}" if first else type(error).__name__
         ) from None
+
+
+def _is_of_the_query(error: Neo4jError) -> bool:
+    """Whether another query could go better, by the error's class and its Neo4j code. The
+    server's own failures (`DatabaseError`), the ones it asks to retry (`TransientError`) and a
+    refused login meet every query alike."""
+    if isinstance(error, ClientError):
+        refused_login = (error.code or "").startswith(SECURITY_PREFIX)
+        return isinstance(error, Forbidden) or not refused_login
+    return error.code in MEMORY_CODES
 
 
 def _plain(name: str, value: object) -> object:

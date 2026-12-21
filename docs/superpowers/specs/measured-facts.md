@@ -732,7 +732,10 @@ What the traces show, read run by run:
   For `path-lots-shipped-with-lot-0417` it answered `[["L-0417"]]`, the lot the question leaves
   out. For `mixed-revenue-of-recalled-lots` it answered one row holding the two column names.
 - The Neo4j driver printed a notification on stderr for the unknown relationship type, outside
-  the run's own lines. It holds no credential.
+  the run's own lines. It holds no credential. Since 2026-12-21 `bolt.connect` tells the server to
+  send no notifications, and
+  `test_a_relationship_type_the_graph_does_not_have_prints_nothing` in
+  `tests/graph/test_query_db.py` holds that such a query prints nothing on stderr.
 
 Three facts of the same day, each from a scratch script that was not kept. The first two were
 measured on the test stack, and the third needs no server:
@@ -769,6 +772,25 @@ scripts that were not kept, so each entry says which test holds it.
   line of the `final_answer` holds `"read_from_text": 1`. One run is no new count for the table.
   `test_a_number_the_model_wrote_as_text_ends_the_run_answered_and_the_event_counts_it` in
   `tests/agent/test_loop.py` holds the rule with a scripted model.
+- Neo4j goes on serving a connection that logged in before the user's password changed, and even
+  after the user was dropped. A new connection with the old password gets an `AuthError` with
+  the code `Neo.ClientError.Security.Unauthorized`, and one whose password must be changed first
+  gets a plain `ClientError` with `Neo.ClientError.Security.CredentialsExpired`. The tool ends the
+  run as a service failure for both. `test_a_password_changed_during_a_run_is_a_service_failure`
+  in `tests/agent/tools/test_graph_db.py` holds the first.
+- With the container stopped under a running query, the driver raised `ServiceUnavailable` for
+  that query and for each one after it. No `DatabaseError` was seen, and
+  `tests/graph/test_query.py` holds offline how the class is sorted.
+- Neo4j files a query that collects too much under `TransientError`, the errors it asks a client
+  to retry: `Neo.TransientError.General.MemoryPoolOutOfMemoryError` for a `collect` over the pairs
+  of the orders, and `Neo.TransientError.General.OutOfMemoryError` for
+  `RETURN range(1, 2000000000)`. The server ran the next query each time, so the two codes go back
+  to the model as the query's error and every other `TransientError` ends the run.
+  `test_a_query_that_takes_too_much_memory_is_a_tool_error_and_the_next_one_runs` holds the first.
+- `USE nothere` gets `Neo.ClientError.Database.DatabaseNotFound`, which stays the query's error,
+  because the query chose the name.
+- An expression of 3,000 additions, or of 5,000 nested parentheses, got no answer: the driver gave up
+  after 120 s with `ServiceUnavailable`, past the 30 s of the read's timeout. No test holds it.
 
 ### Facts from the spike of 2026-12-18
 

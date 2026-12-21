@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from neo4j.exceptions import ServiceUnavailable
+from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from semantic_lab.commands import questions
 from semantic_lab.graph.query import Result as CypherResult
@@ -178,13 +178,23 @@ class RecordingDriver:
         self.closed = True
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        ServiceUnavailable(f"lost the server at neo4j:{PASSWORD}@127.0.0.1\nsecond {PASSWORD}"),
+        Neo4jError._hydrate_neo4j(
+            code="Neo.ClientError.Security.Unauthorized", message=f"refused {PASSWORD}\nsecond"
+        ),
+    ],
+    ids=["lost", "unauthorized"],
+)
 def test_a_driver_error_in_the_middle_of_the_run_is_one_neo4j_line_and_closes_the_driver(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     driver = RecordingDriver()
 
     def lose_the_server(*args: object, **kwargs: object) -> Any:
-        raise ServiceUnavailable(f"lost the server at neo4j:{PASSWORD}@127.0.0.1\nsecond {PASSWORD}")
+        raise error
 
     monkeypatch.setattr(questions.pg, "connect", lambda dsn: FakeConnection())
     monkeypatch.setattr(questions.reference, "run_sql", lambda connection, question: [[1]])
