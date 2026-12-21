@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from semantic_lab.domain.text import HIDDEN, flat
+from semantic_lab.domain.text import HIDDEN, line_of
 from semantic_lab.semantic import token
 
 # One request; a command gives it to httpx.Client. It must be longer than the time Cube holds a
@@ -209,4 +209,4 @@ def _line(text: str, hidden: tuple[str, ...]) -> str:
     for value in hidden:
         if value:
             text = text.replace(value, HIDDEN)
-    return flat(text).strip()
+    return line_of(text)

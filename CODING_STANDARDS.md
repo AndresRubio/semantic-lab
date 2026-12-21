@@ -24,9 +24,11 @@ The import directions that hold today, enforced by `tests/guards/test_layers.py`
 Nothing imports `commands/`, because the layers must not depend on an entry point. The same holds
 for the top-level modules, and `tests/guards/test_layers.py` checks both. A second guard in that
 file keeps the generator pure: inside `seed/`, only `load.py` may import a third-party module, and
-every other module imports only the standard library, `semantic_lab.domain` and `semantic_lab.seed`. The guards resolve a relative import to its absolute module first. Two more guards in the same file hold the `agent/` row: only `agent/ollama.py` imports
-`httpx`, and the five modules of the loop and its vocabulary import nothing but the standard
-library, `domain/`, one another and `agent/tools/base.py`.
+every other module imports only the standard library, `semantic_lab.domain` and
+`semantic_lab.seed`. The guards resolve a relative import to its absolute module first. Two more
+guards in the same file hold the `agent/` row: only `agent/ollama.py` imports `httpx`, and the
+five modules of the loop and its vocabulary import nothing but the standard library, `domain/`,
+one another and `agent/tools/base.py`.
 
 Five modules sit at the top level beside the layer packages: `bolt.py`, `config.py`, `pg.py`,
 `probes.py` and `redaction.py`. `commands/` and the tests import them. The layer packages do not

@@ -71,6 +71,10 @@ def test_a_value_that_is_a_list_or_an_object_is_refused(value: object) -> None:
         ("168996", 168996),
         (" 96 ", 96),
         ("\n96\n", 96),
+        # Control characters that `\s` and `str.strip` count as white space and `float` does not.
+        ("\x1c96", 96),
+        ("96\x1f", 96),
+        ("\x1d9.5", 9.5),
         ("+5", 5),
         ("-12", -12),
         ("007", 7),

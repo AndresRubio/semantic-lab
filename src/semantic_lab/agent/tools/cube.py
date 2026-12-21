@@ -24,7 +24,7 @@ from semantic_lab.agent.tools.base import (
     table,
     text,
 )
-from semantic_lab.domain.text import flat, holds_surrogate
+from semantic_lab.domain.text import holds_surrogate, line_of
 from semantic_lab.semantic.client import Cube, QueryError, ServiceError
 
 META = ToolSpec(
@@ -162,7 +162,7 @@ def _items(section: object) -> list[Mapping[str, object]]:
 
 def _line(head: str, entry: Mapping[str, object]) -> str:
     description = entry.get("description")
-    words = flat(description).strip() if isinstance(description, str) else ""
+    words = line_of(description) if isinstance(description, str) else ""
     return f"{head}: {words}" if words else head
 
 

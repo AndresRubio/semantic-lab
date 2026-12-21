@@ -13,6 +13,8 @@ from semantic_lab.domain.graph import GraphSchema, graph_schema
 from semantic_lab.domain.mapping import Mapping
 from semantic_lab.domain.ontology import Ontology
 from semantic_lab.evals import questions, scorer
+from semantic_lab.graph import query
+from semantic_lab.graph.query import QueryError
 from tests.support.paths import ROOT
 
 QUESTIONS = ROOT / "questions"
@@ -136,8 +138,13 @@ def test_a_whole_node_is_refused_with_the_way_out(tools: tuple[Tool, Tool]) -> N
             "[n IN nodes(p) | n.code][0], [r IN relationships(p) | type(r)]",
             [1, "L-0417", ["SHIPPED_IN"]],
         ),
+        (
+            "RETURN vector([1.0, 2.0], 2, FLOAT32) AS v",
+            "RETURN toString(vector([1.0, 2.0], 2, FLOAT32)) AS v",
+            ["vector([1.0, 2.0], 2, FLOAT32)"],
+        ),
     ],
-    ids=["datetime", "duration", "point", "relationship", "path"],
+    ids=["datetime", "duration", "point", "relationship", "path", "vector"],
 )
 def test_a_refused_value_comes_back_when_the_query_does_what_the_refusal_says(
     tools: tuple[Tool, Tool], refused: str, advised: str, row: list[object]
@@ -334,6 +341,27 @@ def test_the_next_query_runs_after_a_result_the_driver_could_not_read(
     with pytest.raises(ToolError):
         tools[1].run({"cypher": cypher})
 
+    assert run(tools, "RETURN 1 AS n") == {"columns": ["n"], "rows": [[1]]}
+
+
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "MATCH (l:Lot) RETURN date.truncate('quarters', l.harvestedOn)",
+        "MATCH (a:Lot), (b:Lot) WHERE a.code IN ['L-0417', 'L-0152'] "
+        "AND b.code IN ['L-0417', 'L-0152'] "
+        "MATCH p = shortestPath((a)-[*..6]-(b)) RETURN length(p)",
+    ],
+    ids=["a-unit-date-truncate-lacks", "a-shortest-path-from-a-node-to-itself"],
+)
+def test_a_query_neo4j_files_under_its_database_errors_is_the_querys_fault_and_the_next_one_runs(
+    tools: tuple[Tool, Tool], driver: neo4j.Driver, cypher: str
+) -> None:
+    with pytest.raises(QueryError) as caught:
+        query.read(driver, cypher)
+
+    assert str(caught.value).startswith("DatabaseError: ")
+    assert refusal_of(tools, cypher) == str(caught.value)
     assert run(tools, "RETURN 1 AS n") == {"columns": ["n"], "rows": [[1]]}
 
 

@@ -10,6 +10,7 @@ from neo4j.exceptions import BrokenRecordError, ClientError, Forbidden, Neo4jErr
 from neo4j.graph import Node, Path, Relationship
 from neo4j.spatial import Point
 from neo4j.time import Date, DateTime, Duration, Time
+from neo4j.vector import Vector
 
 READ_TIMEOUT_SECONDS = 30.0
 # What Neo4j answers when the timeout stops a read (measured on the test stack). Its own text asks
@@ -17,6 +18,9 @@ READ_TIMEOUT_SECONDS = 30.0
 TIMEOUT_CODE = "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
 # A login the server no longer takes. The driver has a class for some of these codes only.
 SECURITY_PREFIX = "Neo.ClientError.Security."
+# Where Neo4j files an ordinary mistake of a query, such as a unit `date.truncate` does not have,
+# though the rest of `DatabaseError` is the server's own (measured on the test stack).
+STATEMENT_PREFIX = "Neo.DatabaseError.Statement."
 # What a query that collects too much gets, though Neo4j files it under the errors to retry
 # (measured on the test stack). A smaller query runs.
 MEMORY_CODES = (
@@ -78,8 +82,8 @@ def read(
     The timeout must sit on the work function: `Session.run` takes no timeout, and a `timeout`
     keyword there becomes a query parameter.
 
-    A query the server refuses or stops, and one whose result holds a value a row cannot,
-    raises `QueryError`, and one the timeout stopped says
+    A query the server refuses, stops or fails to run for a fault of its own, and one whose
+    result holds a value a row cannot, raises `QueryError`, and one the timeout stopped says
     `the query ran past <timeout> s` in place of the server's text. Every other error is a
     failure of the server and passes through as the driver raised it: a `Neo4jError` such as a
     login the server no longer takes (`AuthError`) or a database that is not there
@@ -131,13 +135,14 @@ def read(
 
 
 def _is_of_the_query(error: Neo4jError) -> bool:
-    """Whether another query could go better, by the error's class and its Neo4j code. The
-    server's own failures (`DatabaseError`), the ones it asks to retry (`TransientError`) and a
-    refused login meet every query alike."""
+    """Whether another query could go better, by the error's class and its Neo4j code. A refused
+    login is not the query's, and neither is an error the server asks to retry (`TransientError`)
+    or a failure of its own (`DatabaseError`), apart from the memory codes and the
+    `DatabaseError` codes of a statement."""
+    code = error.code or ""
     if isinstance(error, ClientError):
-        refused_login = (error.code or "").startswith(SECURITY_PREFIX)
-        return isinstance(error, Forbidden) or not refused_login
-    return error.code in MEMORY_CODES
+        return isinstance(error, Forbidden) or not code.startswith(SECURITY_PREFIX)
+    return code.startswith(STATEMENT_PREFIX) or code in MEMORY_CODES
 
 
 def _plain(name: str, value: object) -> object:
@@ -164,6 +169,8 @@ def _plain(name: str, value: object) -> object:
         )
     if isinstance(value, Node):
         raise QueryError(f"column {shown} holds a Node: return its properties")
+    if isinstance(value, Vector):
+        raise QueryError(f"column {shown} holds a vector: put toString() around the value")
     if isinstance(value, DateTime | Time | Duration | Point):
         raise QueryError(
             f"column {shown} holds a {type(value).__name__}: put toString() around the value, or return one part "

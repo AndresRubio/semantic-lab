@@ -19,6 +19,7 @@ from semantic_lab.domain.mapping import (
     build_mapping,
 )
 from semantic_lab.domain.ontology import NAMESPACE
+from semantic_lab.domain.text import line_of
 
 PREFIX = "sl:"
 NO_TARGET = "none"
@@ -53,7 +54,7 @@ def load_mapping(file: Path) -> Mapping:
     try:
         return _mapping(yaml.load(text, Loader=_UniqueKeys))
     except yaml.YAMLError as error:
-        raise MappingError(f"{name}: is not YAML: {' '.join(str(error).split())}") from error
+        raise MappingError(f"{name}: is not YAML: {line_of(error)}") from error
     except MappingError as error:
         raise MappingError(f"{name}: {error}") from None
 

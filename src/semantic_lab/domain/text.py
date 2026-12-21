@@ -21,6 +21,11 @@ def flat(text: str) -> str:
     return _WHITESPACE.sub(" ", text)
 
 
+def line_of(value: object) -> str:
+    """The value as text on one line, as `flat` makes it, with no space at either end."""
+    return flat(str(value)).strip()
+
+
 def holds_surrogate(text: str) -> bool:
     """Whether the text holds half of a surrogate pair, for a caller that refuses it."""
     return _SURROGATE.search(text) is not None

@@ -45,6 +45,16 @@ def _drop_role(settings: Settings, name: str) -> None:
             connection.execute(f'drop role "{name}"')
 
 
+def _settings_of(connection: psycopg.Connection[Any], role: str) -> list[list[str]]:
+    """The settings of the role, for every database and for single ones."""
+    rows = connection.execute(
+        "select s.setconfig from pg_db_role_setting s join pg_roles r on r.oid = s.setrole"
+        " where r.rolname = %s",
+        (role,),
+    ).fetchall()
+    return [row[0] for row in rows]
+
+
 def _counts(connection: psycopg.Connection[Any]) -> dict[str, int]:
     counts = {}
     for table in load.TABLES:
@@ -381,6 +391,7 @@ def test_a_rebuild_takes_the_extra_rights_and_settings_off_an_existing_role(
         )
         connection.execute("alter role lab_grown set statement_timeout = '1s'")
         connection.execute("alter role lab_grown set search_path = pg_catalog")
+        connection.execute("alter role lab_grown in database lab set work_mem = '1MB'")
     try:
         with psycopg.connect(seeded.postgres_dsn) as connection:
             load.rebuild(connection, taxonomy, dataset, load.Reader("lab_grown", "new-password"))
@@ -390,6 +401,8 @@ def test_a_rebuild_takes_the_extra_rights_and_settings_off_an_existing_role(
                 " rolcanlogin, rolconfig from pg_roles where rolname = 'lab_grown'"
             ).fetchone()
         assert row == (False, False, False, False, False, True, None)
+        with psycopg.connect(seeded.postgres_dsn) as connection:
+            assert _settings_of(connection, "lab_grown") == []
         with _as_reader(seeded, user="lab_grown", password="new-password") as reader:
             assert reader.execute("select count(*) from lot").fetchone() == (600,)
             assert reader.execute("show statement_timeout").fetchone() == ("0",)
@@ -566,6 +579,8 @@ def test_an_owner_that_is_no_superuser_rebuilds_again_and_again(
     for password in ("first-password", "second-password"):
         with psycopg.connect(builder) as connection:
             load.rebuild(connection, taxonomy, dataset, load.Reader("lab_low", password))
+            assert _settings_of(connection, "lab_low") == []
+            connection.execute("alter role lab_low in database lab_built set work_mem = '1MB'")
 
     with _as_reader(
         seeded, dbname="lab_built", user="lab_low", password="second-password"

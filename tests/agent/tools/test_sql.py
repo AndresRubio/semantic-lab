@@ -22,8 +22,8 @@ from semantic_lab.agent.tools.base import (
 from semantic_lab.agent.tools.sql import BUDGET_SECONDS, QUERY, SCHEMA, Rows, read
 
 
-TOO_MANY_DIGITS = (
-    "a value in the result cannot be read, such as a json number of more than 4,300 digits; "
+UNREADABLE = (
+    "a value in the result cannot be read; if it is a json number of more than 4,300 digits, "
     "cast it to text"
 )
 
@@ -459,7 +459,7 @@ def test_a_number_with_more_digits_than_python_reads_is_a_tool_error() -> None:
         json.loads("1" + "0" * 5000)
     connection.fetch_error = unread.value
 
-    assert refusal_of(connection) == TOO_MANY_DIGITS
+    assert refusal_of(connection) == UNREADABLE
     assert connection.events[-1] == "rollback"
 
 

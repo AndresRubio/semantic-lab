@@ -34,7 +34,7 @@ SPEC = ToolSpec(
 )
 
 # ASCII digits only: `\d` would take the digits of other scripts, which no stored answer holds.
-NUMBER_TEXT = re.compile(r"\s*[+-]?[0-9]+(\.[0-9]+)?\s*")
+NUMBER_TEXT = re.compile(r"[+-]?[0-9]+(\.[0-9]+)?")
 TOO_LARGE = f"a number is too large; the largest is {LARGEST_NUMBER!r}"
 
 
@@ -47,8 +47,8 @@ class Answer:
 
 def is_number_text(text: str) -> bool:
     """Whether a text is a number written out: an optional sign, digits and an optional
-    decimal part, with white space around it allowed."""
-    return NUMBER_TEXT.fullmatch(text) is not None
+    decimal part, with around it the white space `str.strip` takes off."""
+    return NUMBER_TEXT.fullmatch(text.strip()) is not None
 
 
 def check(arguments: Mapping[str, object], width: int | None) -> Answer:
@@ -71,7 +71,7 @@ def check(arguments: Mapping[str, object], width: int | None) -> Answer:
         values: list[object] = []
         for value in row:
             if isinstance(value, str) and is_number_text(value):
-                value = _number_of(value)
+                value = _number_of(value.strip())
                 read_from_text += 1
             _check_value(value)
             values.append(value)
@@ -89,7 +89,8 @@ def check(arguments: Mapping[str, object], width: int | None) -> Answer:
 
 def _number_of(text: str) -> int | float:
     """The number a text that `is_number_text` accepts writes out, in the two types a stored
-    answer has: an int for a text with no decimal part and a float for one with it."""
+    answer has: an int for a text with no decimal part and a float for one with it. The caller
+    strips the text, because `float` keeps some of the white space `str.strip` takes off."""
     number = float(text)
     if math.isinf(number):
         raise ToolError(TOO_LARGE)

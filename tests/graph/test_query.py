@@ -5,6 +5,7 @@ import pytest
 from neo4j.exceptions import BrokenRecordError, Neo4jError
 from neo4j.graph import Graph, Node, Path
 from neo4j.time import Date, DateTime
+from neo4j.vector import Vector
 
 from semantic_lab.graph import query
 
@@ -39,6 +40,13 @@ def test_another_temporal_type_names_the_column() -> None:
     assert str(raised.value) == (
         "column when holds a DateTime: put toString() around the value, or return one part of it"
     )
+
+
+def test_a_vector_says_to_put_to_string_around_it() -> None:
+    with pytest.raises(query.QueryError) as raised:
+        query._plain("v", [Vector([1.0, 2.0], "f32")])
+
+    assert str(raised.value) == "column v holds a vector: put toString() around the value"
 
 
 def test_a_relationship_says_to_return_its_type_and_properties() -> None:
@@ -371,7 +379,7 @@ SERVICE_CODES = [
     ("Neo.TransientError.General.DatabaseUnavailable", "DatabaseUnavailable"),
     ("Neo.TransientError.Transaction.DeadlockDetected", "TransientError"),
     ("Neo.DatabaseError.General.UnknownError", "DatabaseError"),
-    ("Neo.DatabaseError.Statement.ExecutionFailed", "DatabaseError"),
+    ("Neo.DatabaseError.Transaction.TransactionCommitFailed", "DatabaseError"),
 ]
 
 
@@ -399,6 +407,8 @@ def test_a_failure_of_the_server_passes_through_as_the_driver_raised_it(
         "Neo.ClientError.Database.DatabaseNotFound",  # `USE nothere`, which the text chose
         "Neo.TransientError.General.MemoryPoolOutOfMemoryError",
         "Neo.TransientError.General.OutOfMemoryError",
+        # A shortest path from a node to itself, or a unit `date.truncate` does not have
+        "Neo.DatabaseError.Statement.ExecutionFailed",
     ],
 )
 def test_what_another_query_would_not_meet_is_a_query_error(code: str) -> None:

@@ -122,9 +122,12 @@ def _admit(cursor: psycopg.Cursor[Any], reader: Reader) -> None:
     password goes in as a SCRAM verifier made on the client: `create role` is a utility
     statement that takes no parameters, so a clear password would sit in the statement text and
     in the server's log when the statement fails. `pg_read_all_data` would be shorter, but it
-    reads `pg_authid`. A role that exists already keeps no right it was given by attribute or by
-    setting: `_clear_attributes` takes the first away and `reset all` the second. A membership was granted by someone else, so the rebuild refuses it instead of
-    revoking it, and it refuses a right on any other object, or the ownership of one, the same way.
+    reads `pg_authid`. A role that exists already loses each right it was given by attribute, which
+    `_clear_attributes` takes away, and its settings for the server and for this database, which
+    `reset all` takes away. For an owner that is no superuser, `reset all` leaves a setting only
+    a superuser may set. A membership was granted by someone else, so the rebuild refuses it
+    instead of revoking it, and it refuses a right on any other object, or the ownership of one,
+    the same way.
 
     `pg_shdepend` holds a row for each object of the server whose access list names a role, and
     for each one a role owns, and nothing for what the role may do as everyone may. It is read
@@ -161,6 +164,10 @@ def _admit(cursor: psycopg.Cursor[Any], reader: Reader) -> None:
         _clear_attributes(cursor, reader.name)
         _run_unlogged(cursor, sql.SQL("alter role {} {}").format(name, login))
         cursor.execute(sql.SQL("alter role {} reset all").format(name))
+        database = sql.Identifier(cursor.connection.info.dbname)
+        cursor.execute(
+            sql.SQL("alter role {} in database {} reset all").format(name, database)
+        )
     else:
         _run_unlogged(cursor, sql.SQL("create role {} {}").format(name, login))
     cursor.execute(

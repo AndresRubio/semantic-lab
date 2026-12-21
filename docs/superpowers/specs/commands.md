@@ -23,8 +23,9 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
   makes the read-only role that `SEMANTIC_LAB_POSTGRES_READER_DSN` names, when it is missing,
   sets its password and grants it `select` on the 17 tables: see "The reader role". It exits 1
   with one `reader:` line, and changes nothing, when that DSN names the user that rebuilds, a
-  superuser, a role that belongs to another role, a role that holds a right outside the 17 tables
-  or a reserved name (`public`, `none` or one that starts `pg_`).
+  superuser, a role that belongs to another role, a role that holds a right outside the 17
+  tables or a reserved name (`public`, `none` or one that starts `pg_`), and when the reader
+  holds a right the owner cannot take away.
 - `uv run --env-file .env python -m semantic_lab.commands.graph` [writes]: rebuilds the graph in
   Neo4j from the Postgres rows and the four taxonomies, so it needs a seeded Postgres and a
   running Neo4j. It runs the three loaders, the reader of the Cube model in `cube/model/` and the
@@ -48,9 +49,11 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
   answer, so Neo4j has to be up and the graph rebuilt first. A Cypher that disagrees prints
   `DRIFT <id>  cypher` and one that fails prints `ERROR <id>  cypher: <reason>`. A Neo4j that
   fails itself, because it is gone or no longer takes the login, ends the run with one
-  `neo4j: <reason>` line on stderr and exit 1. A question with
-  a `[question.cube]` table, the 18 metric, hierarchy and mixed questions, also has its Cube query
-  sent to Cube once its SQL, and its Cypher where it has one, match the stored answer, so Cube has
+  `neo4j: <reason>` line on stderr and exit 1. A date before year 1 or after 9999 in a Cypher's
+  result, which the driver cannot read, is no such failure: it is that question's
+  `ERROR <id>  cypher: <reason>` line, and the command goes on to the next question.
+  A question with a `[question.cube]` table, the 18 metric, hierarchy and mixed questions, also
+  has its Cube query sent to Cube once its SQL, and its Cypher where it has one, match the stored answer, so Cube has
   to be up. Its rows are rounded half up to the places the table gives and compared with the
   stored answer as the SQL's rows are. A Cube query that disagrees prints `DRIFT <id>  cube`, and
   one Cube refuses prints `ERROR <id>  cube: <reason>` and the next question still runs. A Cube
@@ -70,11 +73,13 @@ makes it in the transaction that rebuilds the tables, because a rebuild drops th
 plain grant goes with them. The role's name and password come from
 `SEMANTIC_LAB_POSTGRES_READER_DSN`, the setting that is also the address the tools connect to.
 The rebuild sets the password as a SCRAM verifier, so no statement holds it. A role that exists
-already loses its own settings and any database creation, role creation, replication and
-row-security bypass it was given. An owner that is no superuser can take away only the ones it
-holds itself, and for another one the rebuild stops with
-`reader: the reader holds a right the owner cannot take away`. It is no member of `pg_read_all_data`, because that
-role reads `pg_authid`. It holds `select` on the 17 tables and nothing else the rebuild gives.
+already loses its own settings, the server-wide ones and the ones for the current database, and
+any database creation, role creation, replication and row-security bypass it was given. For an
+owner that is no superuser, a setting only a superuser may set stays, and it can take away only
+the rights it holds itself: for another one the rebuild stops with
+`reader: the reader holds a right the owner cannot take away`. It is no member of
+`pg_read_all_data`, because that role reads `pg_authid`. It holds `select` on the 17 tables and
+nothing else the rebuild gives.
 
 By Postgres defaults the role can still connect to the other databases of the server, execute
 the functions granted to `public` and read the catalogs, where it sees the names of the roles
@@ -82,14 +87,15 @@ and no password hash. A right given to the role itself outside the 17 tables is 
 on any other object, or the ownership of one, in any database of the server makes the rebuild
 stop with `reader: the reader holds a right outside the 17 tables`. Two databases on one server
 therefore need two reader roles. When the statement that makes or alters the role fails, the
-rebuild keeps it out of the server's log, because the verifier is in it. That takes a superuser or a
-role that was granted `set` on `log_min_error_statement`, and with any other owner the log holds
-the statement. Outside a read-only transaction the role can also change its own
-password and settings, create temporary tables and create large objects, so the SQL tool keeps
-every statement in a read-only transaction and refuses a connection that is not read-only. It
-also refuses a connection whose role is a superuser, which a read-only transaction does not
-keep from the password hashes and the server's files. Postgres reports `is_superuser` when the
-connection opens, so that check sends no statement.
+rebuild keeps it out of the server's log only as far as `log_min_error_statement` goes, because
+the verifier is in it: a server with `log_statement` set still logs it. Setting
+`log_min_error_statement` takes a superuser or a role that was granted `set` on it, and with
+any other owner the log holds the statement. Outside a read-only transaction the role can also
+change its own password and settings, create temporary tables and create large objects, so the
+SQL tool keeps every statement in a read-only transaction and refuses a connection that is not
+read-only. It also refuses a connection whose role is a superuser, which a read-only
+transaction does not keep from the password hashes and the server's files. Postgres reports
+`is_superuser` when the connection opens, so that check sends no statement.
 
 ## The ontology
 

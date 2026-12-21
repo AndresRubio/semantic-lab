@@ -261,8 +261,12 @@ def test_a_result_nested_too_deep_for_the_driver_is_a_tool_error_the_model_can_a
 def test_a_server_that_is_not_there_is_a_service_failure_with_no_address_and_no_password(
     schema: GraphSchema,
 ) -> None:
+    # No retry time, as `bolt.connect` opens one: the default tries again for 30 s.
     driver = neo4j.GraphDatabase.driver(
-        "bolt://127.0.0.1:1", auth=("neo4j", "hunter2"), connection_timeout=1
+        "bolt://127.0.0.1:1",
+        auth=("neo4j", "hunter2"),
+        connection_timeout=1,
+        max_transaction_retry_time=0,
     )
     try:
         tool = graph_tools.tools(driver, schema)[1]

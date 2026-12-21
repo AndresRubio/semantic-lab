@@ -18,7 +18,7 @@ from typing import Any
 import httpx
 
 from semantic_lab.agent.model import Call, ContextFull, ModelFailure, Reply, ToolSpec, Turn
-from semantic_lab.domain.text import flat, without_surrogates
+from semantic_lab.domain.text import line_of, without_surrogates
 
 HTTP_TIMEOUT_SECONDS = 900.0  # a command gives it to httpx.Client; a first load took 45 s
 SEED = 7
@@ -184,7 +184,7 @@ def _refusal(response: httpx.Response) -> ModelFailure:
         parsed = None
     error = parsed.get("error") if isinstance(parsed, dict) else None
     if isinstance(error, str):
-        line = flat(without_surrogates(error)).strip()
+        line = line_of(without_surrogates(error))
         if line:
             detail = f"{detail}: {line[:ERROR_CHARS]}"
     return ModelFailure(detail, status=status)

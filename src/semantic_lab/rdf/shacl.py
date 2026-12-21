@@ -8,6 +8,7 @@ from rdflib.namespace import SH
 from rdflib.term import Node
 
 from semantic_lab.domain.errors import OntologyError
+from semantic_lab.domain.text import line_of
 from semantic_lab.rdf import turtle
 
 
@@ -73,11 +74,11 @@ def validate(data: Graph, shapes: Graph, ontology: Graph | None = None) -> tuple
             data, shacl_graph=shapes, ont_graph=ontology, inference="none"
         )
     except ReportableRuntimeError as cause:
-        reason = " ".join(str(cause).split()) or type(cause).__name__
+        reason = line_of(cause) or type(cause).__name__
         raise OntologyError(f"shapes: {reason}") from cause
     except Exception as cause:
         # The engine runs SPARQL from a file a person edits, and a fault there can raise any type.
-        reason = " ".join(str(cause).split())
+        reason = line_of(cause)
         raise OntologyError(f"validation: {type(cause).__name__}: {reason}") from cause
     return tuple(sorted(_violations(report), key=_order))
 
@@ -95,7 +96,7 @@ def _violations(report: Graph) -> list[Violation]:
                 constraint=str(component).rsplit("#", 1)[-1],
                 path=str(path) if isinstance(path, URIRef) else None,
                 value=None if value is None or isinstance(value, BNode) else str(value),
-                message=" ".join(" ".join(messages).split()),
+                message=line_of(" ".join(messages)),
             )
         )
     return found

@@ -172,6 +172,14 @@ def test_a_number_the_model_wrote_as_text_ends_the_run_answered_and_the_event_co
     assert events[-1]["rows"] == [[168996]]
 
 
+def test_a_number_text_with_a_control_character_around_it_does_not_end_the_run_in_an_exception() -> None:
+    sent = [["\x1c96"]]
+
+    outcome, _, _ = go([call("final_answer", rows=sent, explanation="Kilograms.")])
+
+    assert (outcome.outcome, outcome.rows) == ("answered", [[96]])
+
+
 def test_a_refused_answer_counts_no_number_read_from_text() -> None:
     bad = call("final_answer", rows=[["1"], ["2", "3"]], explanation="x")
 

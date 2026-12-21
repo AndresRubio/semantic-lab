@@ -420,9 +420,16 @@ HOSTILE: list[Any] = [
     pytest.param(5, ERROR, "sql must be a text", id="a-number"),
     pytest.param(
         "select ('1' || repeat('0', 5000))::jsonb", ERROR,
-        "a value in the result cannot be read, such as a json number of more than 4,300 digits; "
+        "a value in the result cannot be read; if it is a json number of more than 4,300 digits, "
         "cast it to text",
         id="a-json-integer-of-5001-digits",
+    ),
+    # The server answers in LATIN1 from this statement on, and the driver expects UTF-8.
+    pytest.param(
+        "select set_config('client_encoding', 'LATIN1', false), 'é'", ERROR,
+        "a value in the result cannot be read; if it is a json number of more than 4,300 digits, "
+        "cast it to text",
+        id="a-text-in-another-encoding",
     ),
     pytest.param(
         "select ('1' || repeat('0', 5000))::jsonb::text as n", RESULT,

@@ -20,6 +20,11 @@ def test_flat_makes_each_run_of_whitespace_one_space(text: str, line: str) -> No
     assert texts.flat(text) == line
 
 
+def test_line_of_is_the_flat_text_with_no_space_at_either_end() -> None:
+    assert texts.line_of("\n one \r\n\t two \x1c") == "one two"
+    assert texts.line_of(ValueError("at\nline 2 ")) == "at line 2"
+
+
 @pytest.mark.parametrize(("text", "holds"), [("a\ud800b", True), ("a\udfffb", True), ("é😀", False)])
 def test_holds_surrogate_finds_half_of_a_pair_and_nothing_else(text: str, holds: bool) -> None:
     assert texts.holds_surrogate(text) is holds

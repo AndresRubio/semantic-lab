@@ -133,10 +133,12 @@ def read(
         raise ToolError(_detail(error)) from None
     except RecursionError:  # a value inside a value, which the driver cannot walk
         raise ToolError("a value in the result holds lists or maps nested too deep") from None
-    except ValueError:  # the driver reads json with json.loads, which refuses such a number
+    # json.loads, which the driver reads json with, refuses a long integer, and a query that
+    # changes client_encoding makes the server send bytes the driver cannot decode.
+    except ValueError:
         raise ToolError(
-            "a value in the result cannot be read, such as a json number of more than 4,300 "
-            "digits; cast it to text"
+            "a value in the result cannot be read; if it is a json number of more than 4,300 "
+            "digits, cast it to text"
         ) from None
     finally:
         _roll_back(connection)

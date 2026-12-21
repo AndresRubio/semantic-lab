@@ -22,7 +22,7 @@ from semantic_lab.agent.tools.base import ServiceFailure, one_line
 from semantic_lab.agent.trace import Event
 from semantic_lab.domain.errors import MappingError, OntologyError, TaxonomyError
 from semantic_lab.domain.graph import graph_schema
-from semantic_lab.domain.text import dumps, escaped, flat
+from semantic_lab.domain.text import dumps, escaped, line_of
 from semantic_lab.rdf.mapping import load_mapping
 from semantic_lab.rdf.ontology import ontology_graph, ontology_of
 from semantic_lab.rdf.taxonomy import load_taxonomy
@@ -179,17 +179,17 @@ def _open(profile: str, directory: Path, settings: config.Settings, stack: ExitS
         try:
             taxonomy = load_taxonomy(directory / "taxonomy")
         except TaxonomyError as error:
-            raise _Refused(f"taxonomy: {flat(str(error)).strip()}") from None
+            raise _Refused(f"taxonomy: {line_of(error)}") from None
     schema = None
     if "graph" in groups:
         try:
             ontology = ontology_of(ontology_graph(directory / "ontology.ttl"))
         except OntologyError as error:
-            raise _Refused(f"ontology: {flat(str(error)).strip()}") from None
+            raise _Refused(f"ontology: {line_of(error)}") from None
         try:
             schema = graph_schema(load_mapping(directory / "mapping.yaml"), ontology)
         except MappingError as error:
-            raise _Refused(f"mapping: {flat(str(error)).strip()}") from None
+            raise _Refused(f"mapping: {line_of(error)}") from None
     cube = None
     if "cube" in groups:
         http = stack.enter_context(httpx.Client(timeout=client.HTTP_TIMEOUT_SECONDS))
@@ -254,7 +254,7 @@ def _seconds(value: object) -> str:
 def _printable(text: str) -> str:
     """The text on one line that any stream can print: runs of whitespace become one space, and
     a character UTF-8 cannot hold is written as its escape."""
-    return escaped(flat(text).strip())
+    return escaped(line_of(text))
 
 
 def _positive(value: str) -> int:

@@ -773,6 +773,13 @@ scripts that were not kept, so each entry says which test holds it.
   line of the `final_answer` holds `"read_from_text": 1`. One run is no new count for the table.
   `test_a_number_the_model_wrote_as_text_ends_the_run_answered_and_the_event_counts_it` in
   `tests/agent/test_loop.py` holds the rule with a scripted model.
+- `alter role ... reset all` leaves the settings a role has `in database`, and the rebuild runs
+  the `in database` form for the current database too. An owner with `createrole` that made the
+  role may run both, and both leave a setting only a superuser may set, `log_statement` for one
+  (measured on 2026-12-22 by a scratch script that is not kept).
+  `test_a_rebuild_takes_the_extra_rights_and_settings_off_an_existing_role` and
+  `test_an_owner_that_is_no_superuser_rebuilds_again_and_again` in `tests/seed/test_load_db.py`
+  hold what the two forms take.
 - Neo4j goes on serving a connection that logged in before the user's password changed, and even
   after the user was dropped. A new connection with the old password gets an `AuthError` with
   the code `Neo.ClientError.Security.Unauthorized`, and one whose password must be changed first
@@ -780,8 +787,15 @@ scripts that were not kept, so each entry says which test holds it.
   run as a service failure for both. `test_a_password_changed_during_a_run_is_a_service_failure`
   in `tests/agent/tools/test_graph_db.py` holds the first.
 - With the container stopped under a running query, the driver raised `ServiceUnavailable` for
-  that query and for each one after it. No `DatabaseError` was seen, and
-  `tests/graph/test_query.py` holds offline how the class is sorted.
+  that query and for each one after it, and no `DatabaseError`.
+- Neo4j 2026.10.2 files ordinary mistakes of a query under `DatabaseError`, with the code
+  `Neo.DatabaseError.Statement.ExecutionFailed` (measured on 2026-12-22): a `shortestPath` or an
+  `allShortestPaths` from a node to itself, and `date.truncate` or `datetime.truncate` with a unit
+  they do not have. So a code that starts `Neo.DatabaseError.Statement.` goes back to the model as
+  the query's error, and every other `DatabaseError` ends the run. `tests/graph/test_query.py`
+  holds offline how the codes are sorted, and
+  `test_a_query_neo4j_files_under_its_database_errors_is_the_querys_fault_and_the_next_one_runs`
+  in `tests/agent/tools/test_graph_db.py` runs two of the mistakes.
 - Neo4j files a query that collects too much under `TransientError`, the errors it asks a client
   to retry: `Neo.TransientError.General.MemoryPoolOutOfMemoryError` for a `collect` over the pairs
   of the orders, and `Neo.TransientError.General.OutOfMemoryError` for
@@ -798,7 +812,11 @@ scripts that were not kept, so each entry says which test holds it.
   characters, got no answer, and neither did 1,400 `NOT` in a row or 5,000 parentheses, while 850
   conditions joined by `OR`, 8,537 characters, ran in 0.7 s. The depth at which it happens moves:
   3,000 additions had no answer in one session and ran in 1.0 s in another, and the 1,000
-  parentheses ran in 0.1 s after the server was restarted. The driver, version 6.4.1, has no option
+  parentheses ran in 0.1 s after the server was restarted. A regular expression on a long text
+  does the same: a `reduce(...)` that builds 20,000 characters, matched with `=~ '(a|b)*'`, got
+  `ServiceUnavailable` after 120.0 s in the review of the branch, twice and with two patterns, and
+  after 120.3 s in one more run on 2026-12-22, after which the next query ran. Those runs came
+  from scratch scripts that are not kept. The driver, version 6.4.1, has no option
   for a read timeout. It takes the 120 s from the server, and with
   `server.bolt.connection_keep_alive` at 15 s on the test stack the wait was 30 s, while a query
   that ran for 75 s still ended at its own timeout. `compose.yaml` does not set it. No test holds
@@ -807,8 +825,9 @@ scripts that were not kept, so each entry says which test holds it.
   logger a handler that drops it, and
   `test_a_neo4j_connection_lost_during_the_run_prints_the_commands_own_line_and_no_other` in
   `tests/commands/test_questions_db.py` holds that the command prints its one line alone.
-- `toString()` takes a datetime, a duration and a point, and `type(r)`, `length(p)`, `nodes(p)` and
-  `relationships(p)` give what a refused relationship or path holds.
+- `toString()` takes a datetime, a duration, a point and a vector, which the driver gives as a
+  `neo4j.vector.Vector`, and `type(r)`, `length(p)`, `nodes(p)` and `relationships(p)` give what a
+  refused relationship or path holds.
   `test_a_refused_value_comes_back_when_the_query_does_what_the_refusal_says` in
   `tests/agent/tools/test_graph_db.py` runs what each refusal suggests.
 - Cube answers HTTP 400 for every failure of its database that was tried, and the text depends on

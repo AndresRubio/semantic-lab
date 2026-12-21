@@ -288,6 +288,25 @@ def test_a_cypher_with_other_columns_is_that_questions_error_and_the_next_one_st
     assert lines[1] == "ok fine"
 
 
+def test_a_cypher_neo4j_files_under_its_database_errors_is_that_questions_error(
+    projected: Settings, tmp_path: Path
+) -> None:
+    directory = questions_dir(
+        tmp_path,
+        one_question("quarters", "select 1 as n", "RETURN date.truncate('quarters', date()) AS n")
+        + "\n"
+        + one_question("fine", "select 2 as n", "RETURN 2 AS n"),
+        {"quarters": '{"rows": [[1]]}', "fine": '{"rows": [[2]]}'},
+    )
+
+    code, lines, err = run_dev(directory)
+
+    assert (code, err) == (1, "")
+    assert len(lines) == 2
+    assert lines[0].startswith("ERROR quarters  cypher: DatabaseError: ")
+    assert lines[1] == "ok fine"
+
+
 def test_a_cypher_cannot_write(projected: Settings, tmp_path: Path) -> None:
     directory = questions_dir(
         tmp_path,

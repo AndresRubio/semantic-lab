@@ -26,6 +26,7 @@ from semantic_lab.domain.semantic import (
     View,
     ViewPart,
 )
+from semantic_lab.domain.text import line_of
 
 FOLDERS = ("cubes", "views")
 SUFFIX = ".yml"
@@ -111,7 +112,7 @@ def _document(path: Path) -> Any:
     try:
         return yaml.load(text, Loader=_UniqueKeys)
     except yaml.YAMLError as error:
-        raise ModelError(f"is not YAML: {' '.join(str(error).split())}") from error
+        raise ModelError(f"is not YAML: {line_of(error)}") from error
 
 
 def _file(document: Any) -> tuple[list[CubeDefinition], list[View]]:
