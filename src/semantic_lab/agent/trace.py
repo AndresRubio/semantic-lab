@@ -5,11 +5,9 @@ import re
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 
-from semantic_lab.agent.tools.base import dumps
+from semantic_lab.domain.text import HIDDEN, dumps
 
 Event = dict[str, object]
-
-BLANK = "***"
 
 
 def start(
@@ -96,7 +94,7 @@ def line(event: Mapping[str, object]) -> str:
     """One line of strict JSON with no line break in it. A character UTF-8 cannot hold is
     written as its escape, so the line can always be written to a file.
 
-    The escaping is `tools.base.dumps`'s, which the results of the tools already go through.
+    The escaping is `domain.text.dumps`'s, which the results of the tools already go through.
     Raises ValueError for a NaN or an infinity.
     """
     return dumps(event)
@@ -130,7 +128,7 @@ def _forms(secret: str) -> list[str]:
 
 def _blank(value: object, pattern: re.Pattern[str]) -> object:
     if isinstance(value, str):
-        return pattern.sub(BLANK, value)
+        return pattern.sub(HIDDEN, value)
     if isinstance(value, Mapping):
         return {_blank(key, pattern): _blank(item, pattern) for key, item in value.items()}
     if isinstance(value, list):

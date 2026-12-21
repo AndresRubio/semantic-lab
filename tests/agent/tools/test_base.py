@@ -450,8 +450,3 @@ def test_an_error_text_of_500_characters_is_kept_and_a_longer_one_is_cut_at_500(
     assert base.MAX_ERROR_CHARS == 500
     assert base.cut_error("x" * 500) == "x" * 500
     assert base.cut_error("x" * 501) == "x" * 500 + "..."
-
-
-@pytest.mark.parametrize(("text", "holds"), [("a\ud800b", True), ("a\udfffb", True), ("é😀", False)])
-def test_holds_surrogate_finds_half_of_a_pair_and_nothing_else(text: str, holds: bool) -> None:
-    assert base.holds_surrogate(text) is holds

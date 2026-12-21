@@ -19,7 +19,6 @@ from semantic_lab.agent.tools.base import (
     ToolResult,
     check_names,
     cut_error,
-    holds_surrogate,
     table,
     text,
 )
@@ -31,6 +30,7 @@ from semantic_lab.domain.graph import (
     GraphSchema,
     NodeType,
 )
+from semantic_lab.domain.text import holds_surrogate
 from semantic_lab.graph.query import QueryError, read
 
 SCHEMA = ToolSpec(

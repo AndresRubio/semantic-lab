@@ -9,7 +9,6 @@ puts the address into some messages and the address may carry a password.
 """
 
 import json
-import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -19,6 +18,7 @@ from typing import Any
 import httpx
 
 from semantic_lab.agent.model import Call, ContextFull, ModelFailure, Reply, ToolSpec, Turn
+from semantic_lab.domain.text import flat, without_surrogates
 
 HTTP_TIMEOUT_SECONDS = 900.0  # a command gives it to httpx.Client; a first load took 45 s
 SEED = 7
@@ -33,8 +33,6 @@ OPTIONS: Mapping[str, object] = MappingProxyType(
 
 ERROR_CHARS = 300  # an error text of the server is cut here, so a message stays one short line
 CONTEXT_TEXTS = ("exceeds the available context size", "longer than the context length")
-WHITESPACE = re.compile(r"\s+")
-SURROGATES = re.compile(r"[\ud800-\udfff]")  # JSON can spell one, and no stream prints it
 FORMAT_LINES = (
     'Reply with one JSON object and nothing else: {"tool": <name>, "arguments": {...}}.',
     "The tools:",
@@ -186,7 +184,7 @@ def _refusal(response: httpx.Response) -> ModelFailure:
         parsed = None
     error = parsed.get("error") if isinstance(parsed, dict) else None
     if isinstance(error, str):
-        flat = WHITESPACE.sub(" ", SURROGATES.sub("\ufffd", error)).strip()
-        if flat:
-            detail = f"{detail}: {flat[:ERROR_CHARS]}"
+        line = flat(without_surrogates(error)).strip()
+        if line:
+            detail = f"{detail}: {line[:ERROR_CHARS]}"
     return ModelFailure(detail, status=status)

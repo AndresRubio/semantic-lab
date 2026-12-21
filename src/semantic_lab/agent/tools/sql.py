@@ -25,12 +25,11 @@ from semantic_lab.agent.tools.base import (
     ToolResult,
     check_names,
     cut_error,
-    dumps,
-    holds_surrogate,
     shown,
     table,
     text,
 )
+from semantic_lab.domain.text import dumps, holds_surrogate
 
 BUDGET_SECONDS = 30.0
 CURSOR = "answer"

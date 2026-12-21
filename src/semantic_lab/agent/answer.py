@@ -71,9 +71,9 @@ def check(arguments: Mapping[str, object], width: int | None) -> Answer:
         values: list[object] = []
         for value in row:
             if isinstance(value, str) and is_number_text(value):
-                value = number_of(value)
+                value = _number_of(value)
                 read_from_text += 1
-            check_value(value)
+            _check_value(value)
             values.append(value)
         checked.append(values)
     if len({len(row) for row in rows}) > 1:
@@ -87,7 +87,7 @@ def check(arguments: Mapping[str, object], width: int | None) -> Answer:
     return Answer(rows=checked, explanation=explanation, read_from_text=read_from_text)
 
 
-def number_of(text: str) -> int | float:
+def _number_of(text: str) -> int | float:
     """The number a text that `is_number_text` accepts writes out, in the two types a stored
     answer has: an int for a text with no decimal part and a float for one with it."""
     number = float(text)
@@ -97,7 +97,7 @@ def number_of(text: str) -> int | float:
     return number if "." in text else int(Decimal(text))
 
 
-def check_value(value: object) -> None:
+def _check_value(value: object) -> None:
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ToolError("a number must be finite")

@@ -15,12 +15,12 @@ from semantic_lab.agent.tools.base import (
     Tool,
     ToolError,
     check_names,
-    dumps,
     joined,
     one_line,
     shown,
 )
 from semantic_lab.agent.trace import Event, blanked
+from semantic_lab.domain.text import dumps
 
 STEP_LIMIT = 10
 TEXT_CHARS = 2_000
@@ -192,8 +192,9 @@ class _Session:
                 raise attempt.raised
             return ended
         sent = call.arguments if isinstance(call.arguments, Mapping) else {}
-        shown_call = Call(self.hide(call.tool), _hidden_map(shown(sent), self.secrets))
-        self.turns.append(Turn(shown_call, attempt.text))
+        hidden = blanked(shown(sent), self.secrets)
+        assert isinstance(hidden, dict)
+        self.turns.append(Turn(Call(self.hide(call.tool), hidden), attempt.text))
         return None
 
     def attempt(self, call: Call) -> _Attempt:
@@ -291,20 +292,11 @@ class _Session:
         return Run(
             outcome=outcome,
             detail=self.hide(detail),
-            rows=None if rows is None else [[self.value(v) for v in row] for row in rows],
+            rows=None if rows is None else [[blanked(v, self.secrets) for v in row] for row in rows],
             explanation=None if explanation is None else self.hide(explanation),
             steps=self.steps,
             seconds=seconds,
         )
-
-    def value(self, value: object) -> object:
-        return blanked(value, self.secrets)
-
-
-def _hidden_map(value: object, secrets: Sequence[str]) -> Mapping[str, object]:
-    blank = blanked(value, secrets)
-    assert isinstance(blank, dict)
-    return blank
 
 
 def _kind_of(value: object) -> str:

@@ -17,10 +17,11 @@ from semantic_lab import bolt, config, pg, redaction
 from semantic_lab.agent import answer, loop, ollama, profiles, trace
 from semantic_lab.agent.ollama import Ollama
 from semantic_lab.agent.profiles import PROFILES, Stores
-from semantic_lab.agent.tools.base import UNSAFE, WHITESPACE, ServiceFailure, dumps, one_line
+from semantic_lab.agent.tools.base import ServiceFailure, one_line
 from semantic_lab.agent.trace import Event
 from semantic_lab.domain.errors import MappingError, OntologyError, TaxonomyError
 from semantic_lab.domain.graph import graph_schema
+from semantic_lab.domain.text import dumps, escaped, flat
 from semantic_lab.rdf.mapping import load_mapping
 from semantic_lab.rdf.ontology import ontology_graph, ontology_of
 from semantic_lab.rdf.taxonomy import load_taxonomy
@@ -172,17 +173,17 @@ def _open(profile: str, directory: Path, settings: config.Settings, stack: ExitS
         try:
             taxonomy = load_taxonomy(directory / "taxonomy")
         except TaxonomyError as error:
-            raise _Refused(f"taxonomy: {_flat(error)}") from None
+            raise _Refused(f"taxonomy: {flat(str(error)).strip()}") from None
     schema = None
     if "graph" in groups:
         try:
             ontology = ontology_of(ontology_graph(directory / "ontology.ttl"))
         except OntologyError as error:
-            raise _Refused(f"ontology: {_flat(error)}") from None
+            raise _Refused(f"ontology: {flat(str(error)).strip()}") from None
         try:
             schema = graph_schema(load_mapping(directory / "mapping.yaml"), ontology)
         except MappingError as error:
-            raise _Refused(f"mapping: {_flat(error)}") from None
+            raise _Refused(f"mapping: {flat(str(error)).strip()}") from None
     cube = None
     if "cube" in groups:
         http = stack.enter_context(httpx.Client(timeout=client.HTTP_TIMEOUT_SECONDS))
@@ -243,12 +244,7 @@ def _seconds(value: object) -> str:
 def _printable(text: str) -> str:
     """The text on one line that any stream can print: runs of whitespace become one space, and
     a character UTF-8 cannot hold is written as its escape."""
-    flat = WHITESPACE.sub(" ", text).strip()
-    return UNSAFE.sub(lambda found: f"\\u{ord(found.group()):04x}", flat)
-
-
-def _flat(error: Exception) -> str:
-    return " ".join(str(error).split())
+    return escaped(flat(text).strip())
 
 
 def _positive(value: str) -> int:

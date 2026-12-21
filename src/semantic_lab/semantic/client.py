@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from semantic_lab.domain.text import HIDDEN, flat
 from semantic_lab.semantic import token
 
 # One request; a command gives it to httpx.Client. It must be longer than the time Cube holds a
@@ -20,7 +21,6 @@ LOAD_TIMEOUT_SECONDS = 60.0  # how long load keeps asking while Cube says "Conti
 PAUSE_SECONDS = 1.0  # between two requests of load while Cube says "Continue wait"
 
 CONTINUE_WAIT = "Continue wait"
-HIDDEN = "***"
 HIDDEN_MEMBER_PREFIXES = ("Error: You requested hidden member", "You requested hidden member")
 # Cube answers HTTP 400 with these texts when the database behind it fails, so no change to the
 # query helps. Each was seen on the test stack: a pool that got no connection, a Cube that never
@@ -209,4 +209,4 @@ def _line(text: str, hidden: tuple[str, ...]) -> str:
     for value in hidden:
         if value:
             text = text.replace(value, HIDDEN)
-    return " ".join(text.split())
+    return flat(text).strip()

@@ -52,7 +52,9 @@ src/semantic_lab/
                    the Neo4j targets), semantic.py (SemanticModel and the check of the Cube
                    targets), checks.py (mapping_problems, the three mapping checks in their
                    order), values.py (the JSON form of a value, shared by the tools and the stored
-                   answers), sample.py (first_orders), errors.py: standard library only
+                   answers), text.py (one line of a text, half of a surrogate pair, `dumps` and the
+                   mark of a hidden secret), sample.py (first_orders), errors.py: standard library
+                   only
   rdf/             taxonomy.py, ontology.py and mapping.py read the files into the domain's types,
                    shacl.py validates a graph against the shapes, export.py turns the rows into RDF
                    through the mapping, turtle.py reads Turtle files
@@ -76,8 +78,7 @@ src/semantic_lab/
                    JSON lines), ollama.py (the one provider, through Ollama's structured output),
                    profiles.py (the six sets of tools) and tools/, one module for each store:
                    taxonomy.py, cube.py, graph.py and sql.py, with base.py (the tool type, its two
-                   failures, the cut of a result and of a store's error text, and the check for
-                   half of a surrogate pair)
+                   failures, and the cut of a result and of a store's error text)
   commands/        smoke.py, seed.py, questions.py, ontology.py, graph.py, ask.py
 tests/             mirrors src/, plus guards/ (repository checks), support/ (scripted.py, a model
                    that replays a script, the baseline and the mutation tools) and stack.env

@@ -1,13 +1,13 @@
-"""What every tool shares: its type, its two failures, the cut of a result and of a store's error
-text, and the check for half of a surrogate pair."""
+"""What every tool shares: its type, its two failures, and the cut of a result and of a store's
+error text."""
 
 import json
-import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import islice
 
 from semantic_lab.agent.model import ToolSpec
+from semantic_lab.domain.text import dumps, flat
 from semantic_lab.domain.values import json_safe, json_value
 
 MAX_ROWS = 200
@@ -20,13 +20,6 @@ MAX_SHOWN_CHARS = 60
 # A store's error text can quote the whole query or a value of it, so it is cut before the model
 # reads it.
 MAX_ERROR_CHARS = 500
-WHITESPACE = re.compile(r"\s+")
-# Half of a surrogate pair: no text in UTF-8 can carry one, so no request or message can send it.
-SURROGATE = re.compile(r"[\ud800-\udfff]")
-# The characters json.dumps leaves as they are that break a line or that UTF-8 cannot hold: the
-# line breaks of Unicode and the halves of a surrogate pair. Written as escapes, they keep the
-# text on one line that any encoding writes, and json.loads reads each one back.
-UNSAFE = re.compile(r"[\ud800-\udfff\x85\u2028\u2029]")
 
 
 class ToolError(Exception):
@@ -60,7 +53,7 @@ def shown(value: object, depth: int = 0) -> object:
     if isinstance(value, Mapping | list | tuple) and depth >= MAX_DEPTH:
         return "nested too deep"
     if isinstance(value, Mapping):
-        return {key_text(key, depth): shown(item, depth + 1) for key, item in value.items()}
+        return {_key_text(key, depth): shown(item, depth + 1) for key, item in value.items()}
     if isinstance(value, list | tuple):
         return [shown(item, depth + 1) for item in value]
     if isinstance(value, int) and not isinstance(value, bool):
@@ -70,17 +63,12 @@ def shown(value: object, depth: int = 0) -> object:
     return json_value(json_safe(value))
 
 
-def key_text(key: object, depth: int) -> str:
+def _key_text(key: object, depth: int) -> str:
     """A map key as the text json.dumps would write for it."""
     if isinstance(key, str):
         return key
     walked = shown(key, depth + 1)
     return walked if isinstance(walked, str) else json.dumps(walked, ensure_ascii=False)
-
-
-def dumps(value: object) -> str:
-    written = json.dumps(value, ensure_ascii=False, allow_nan=False)
-    return UNSAFE.sub(lambda found: f"\\u{ord(found.group()):04x}", written)
 
 
 def table(
@@ -144,11 +132,6 @@ def cut_error(message: str) -> str:
     return f"{message[:MAX_ERROR_CHARS]}..."
 
 
-def holds_surrogate(value: str) -> bool:
-    """Whether `value` holds half of a surrogate pair, which no text in UTF-8 can carry."""
-    return SURROGATE.search(value) is not None
-
-
 def text(body: str) -> ToolResult:
     return ToolResult(text=body, rows=None, cut=False)
 
@@ -193,10 +176,10 @@ def one_line(value: object) -> str:
     `MAX_SHOWN_CHARS` characters is cut. A text with spaces at its ends, or none, is quoted, so
     the model sees what it sent."""
     if isinstance(value, str):
-        flat = WHITESPACE.sub(" ", value)
-        if len(flat) > MAX_SHOWN_CHARS:
-            flat = f"{flat[:MAX_SHOWN_CHARS]}..."
-        return flat if flat and flat == flat.strip() else f'"{flat}"'
+        line = flat(value)
+        if len(line) > MAX_SHOWN_CHARS:
+            line = f"{line[:MAX_SHOWN_CHARS]}..."
+        return line if line and line == line.strip() else f'"{line}"'
     if value is None:
         return "null"
     if isinstance(value, bool):

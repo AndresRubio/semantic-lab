@@ -14,18 +14,17 @@ from semantic_lab.agent.model import ToolSpec
 from semantic_lab.agent.tools.base import (
     MAX_INT_BITS,
     MAX_ROWS,
-    WHITESPACE,
     ServiceFailure,
     Tool,
     ToolError,
     ToolResult,
     check_names,
     cut_error,
-    holds_surrogate,
     one_line,
     table,
     text,
 )
+from semantic_lab.domain.text import flat, holds_surrogate
 from semantic_lab.semantic.client import Cube, QueryError, ServiceError
 
 META = ToolSpec(
@@ -163,7 +162,7 @@ def _items(section: object) -> list[Mapping[str, object]]:
 
 def _line(head: str, entry: Mapping[str, object]) -> str:
     description = entry.get("description")
-    words = WHITESPACE.sub(" ", description).strip() if isinstance(description, str) else ""
+    words = flat(description).strip() if isinstance(description, str) else ""
     return f"{head}: {words}" if words else head
 
 
