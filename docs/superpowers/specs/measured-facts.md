@@ -791,6 +791,19 @@ scripts that were not kept, so each entry says which test holds it.
   because the query chose the name.
 - An expression of 3,000 additions, or of 5,000 nested parentheses, got no answer: the driver gave up
   after 120 s with `ServiceUnavailable`, past the 30 s of the read's timeout. No test holds it.
+- Cube answers HTTP 400 for every failure of its database that was tried, and the text depends on
+  whether Cube had reached the database since it started. With Cube's connections ended and then
+  the owner's password changed, the role set to `nologin` or the database renamed, a Cube that
+  had answered before gave `Error: ResourceRequest timed out (postgres#default)` after 20 s. A Cube
+  restarted in the same three states gave, within 1 s,
+  `Error: Unable to connect to the database (postgres#default): ` and then
+  `password authentication failed for user "lab"`, `role "lab" is not permitted to log in` or
+  `database "lab" does not exist`. With Postgres stopped it ended in `getaddrinfo ENOTFOUND postgres`.
+  `/meta` still answered in the states where it was asked. A connection ended under a running query
+  gave `Error: terminating connection due to administrator command`, and a Postgres killed under
+  one gave `Error: Connection terminated unexpectedly`. `SERVICE_PREFIXES` in
+  `semantic/client.py` holds the start of these four texts, and the same test in
+  `tests/semantic/test_client.py` holds each. The database tests make no Cube fail.
 
 ### Facts from the spike of 2026-12-18
 
@@ -864,7 +877,7 @@ Cube:
   the tool ended after 42.2 s with the `ServiceFailure`
   `cube: load: HTTP 400: Error: ResourceRequest timed out (postgres#default)`, which ends a run
   as `service_error`. That probe ran from a scratch script that was not kept.
-  `test_a_timeout_of_cubes_pool_with_http_400_is_a_service_error_and_no_refused_query` in
+  `test_a_database_that_fails_behind_cube_with_http_400_is_a_service_error_and_no_refused_query` in
   `tests/semantic/test_client.py` and
   `test_a_store_behind_cube_that_does_not_answer_is_a_service_failure` in
   `tests/agent/tools/test_cube.py` hold it offline.

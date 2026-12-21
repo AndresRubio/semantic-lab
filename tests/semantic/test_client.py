@@ -142,16 +142,27 @@ def test_a_query_cube_refuses_raises_query_error_on_one_line() -> None:
     assert str(raised.value) == "Error: Cube 'nothing' not found for path x"
 
 
-POSTGRES_DOWN = "Error: ResourceRequest timed out (postgres#default)"
-
-
-def test_a_timeout_of_cubes_pool_with_http_400_is_a_service_error_and_no_refused_query() -> None:
-    reply = httpx.Response(400, json={"error": POSTGRES_DOWN})
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Error: ResourceRequest timed out (postgres#default)",
+        "Error: Unable to connect to the database (postgres#default): "
+        'password authentication failed for user "lab"',
+        "Error: Unable to connect to the database (postgres#default): "
+        'database "lab" does not exist',
+        "Error: terminating connection due to administrator command",
+        "Error: Connection terminated unexpectedly",
+    ],
+)
+def test_a_database_that_fails_behind_cube_with_http_400_is_a_service_error_and_no_refused_query(
+    error: str,
+) -> None:
+    reply = httpx.Response(400, json={"error": error})
 
     with pytest.raises(ServiceError) as raised:
         _cube(lambda request: reply).load(QUERY)
 
-    assert str(raised.value) == f"load: HTTP 400: {POSTGRES_DOWN}"
+    assert str(raised.value) == f"load: HTTP 400: {error}"
 
 
 HIDDEN_MEMBER = (

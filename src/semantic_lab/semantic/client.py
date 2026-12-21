@@ -22,9 +22,15 @@ PAUSE_SECONDS = 1.0  # between two requests of load while Cube says "Continue wa
 CONTINUE_WAIT = "Continue wait"
 HIDDEN = "***"
 HIDDEN_MEMBER_PREFIXES = ("Error: You requested hidden member", "You requested hidden member")
-# Cube answers HTTP 400 with this text when the database behind it does not answer, so no change
-# to the query helps.
-SERVICE_PREFIXES = ("Error: ResourceRequest timed out",)
+# Cube answers HTTP 400 with these texts when the database behind it fails, so no change to the
+# query helps. Each was seen on the test stack: a pool that got no connection, a Cube that never
+# reached the database or was refused by it, and a connection lost under a query, twice.
+SERVICE_PREFIXES = (
+    "Error: ResourceRequest timed out",
+    "Error: Unable to connect to the database",
+    "Error: terminating connection due to administrator command",
+    "Error: Connection terminated unexpectedly",
+)
 ANNOTATED = ("measures", "dimensions", "timeDimensions")
 # Postgres prints a number as digits with an optional fraction, and a float with an exponent.
 # Decimal alone would also take spaces, underscores, NaN and infinities.
@@ -160,7 +166,7 @@ class Cube:
 def _refusal(status: int, body: object) -> str | None:
     """The error text when Cube refused the query itself. Every HTTP 400 with an error text is
     one, save the ones that start with a `SERVICE_PREFIXES` text: Cube gives those when the
-    database behind it does not answer. Cube answers a hidden member, a primary key for one,
+    database behind it fails. Cube answers a hidden member, a primary key for one,
     with HTTP 500 and no error type, so that one text counts as well; every other HTTP 500 is
     Cube's own failure."""
     error = body.get("error") if isinstance(body, dict) else None
