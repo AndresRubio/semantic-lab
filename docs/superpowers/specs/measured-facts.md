@@ -814,6 +814,24 @@ scripts that were not kept, so each entry says which test holds it.
 - A query cancelled by the timeout and one cancelled by `pg_cancel_backend` have the same SQLSTATE,
   so the tool tells them apart by its own clock. The timeout it sets is rounded up to the
   millisecond, so the server never cancels a query inside the budget.
+- `pg_shdepend` had a row for a role after each of eleven rights was given to it: on a table, a
+  column, a sequence, a schema, a catalogue table, a function of the server, two databases, a
+  server setting and the default privileges, and for a table it owned. It had none for a grant to
+  `public`, and the drop of the 17 tables takes theirs.
+  `test_a_role_that_holds_a_right_outside_the_17_tables_is_refused_and_nothing_changes` and
+  `test_a_right_that_everyone_holds_is_no_right_of_the_role` in `tests/seed/test_load_db.py` hold it.
+- A `create role` or an `alter role` that failed on a lock put its whole statement in the server's
+  log, the `SCRAM-SHA-256$` verifier included. With `log_min_error_statement` at `panic` for that one
+  statement the log holds the error and no statement, which
+  `test_a_role_statement_that_fails_leaves_no_verifier_in_the_servers_log` checks by reading the
+  container's log. The setting does not reach `log_statement`, which logs a statement before it
+  runs and is off by default.
+- An owner that is no superuser, with `createrole`, rebuilt a database of its own once, and
+  `test_an_owner_that_may_not_change_the_servers_log_still_rebuilds` holds that. Its second rebuild
+  failed with `permission denied to alter role`, because `alter role ... nosuperuser` takes a
+  superuser, and the log then held the verifier. With `grant set on parameter
+  log_min_error_statement` to that owner, the same failure left none in the log. No test holds
+  the second rebuild.
 
 ### Facts from the spike of 2026-12-18
 

@@ -23,8 +23,8 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
   makes the read-only role that `SEMANTIC_LAB_POSTGRES_READER_DSN` names, when it is missing,
   sets its password and grants it `select` on the 17 tables: see "The reader role". It exits 1
   with one `reader:` line, and changes nothing, when that DSN names the user that rebuilds, a
-  superuser, a role that belongs to another role or a reserved name (`public`, `none` or one
-  that starts `pg_`).
+  superuser, a role that belongs to another role, a role that holds a right outside the 17 tables
+  or a reserved name (`public`, `none` or one that starts `pg_`).
 - `uv run --env-file .env python -m semantic_lab.commands.graph` [writes]: rebuilds the graph in
   Neo4j from the Postgres rows and the four taxonomies, so it needs a seeded Postgres and a
   running Neo4j. It runs the three loaders, the reader of the Cube model in `cube/model/` and the
@@ -76,8 +76,13 @@ role reads `pg_authid`. It holds `select` on the 17 tables and nothing else the 
 
 By Postgres defaults the role can still connect to the other databases of the server, execute
 the functions granted to `public` and read the catalogs, where it sees the names of the roles
-and no password hash. A grant someone adds by hand outside the 17 tables stays, because the
-rebuild does not revoke it. Outside a read-only transaction the role can also change its own
+and no password hash. A right given to the role itself outside the 17 tables is refused: a grant
+on any other object, or the ownership of one, in any database of the server makes the rebuild
+stop with `reader: the reader holds a right outside the 17 tables`. Two databases on one server
+therefore need two reader roles. When the statement that makes or alters the role fails, the
+rebuild keeps it out of the server's log, because the verifier is in it. That takes a superuser or a
+role that was granted `set` on `log_min_error_statement`, and with any other owner the log holds
+the statement. Outside a read-only transaction the role can also change its own
 password and settings, create temporary tables and create large objects, so the SQL tool keeps
 every statement in a read-only transaction and refuses a connection that is not read-only. It
 also refuses a connection whose role is a superuser, which a read-only transaction does not

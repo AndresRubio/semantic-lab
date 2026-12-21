@@ -1,7 +1,7 @@
 import os
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import httpx
 import psycopg
@@ -92,6 +92,17 @@ def stack() -> Iterator[Settings]:
         yield settings
     finally:
         _compose("down", "-v")
+
+
+@pytest.fixture(scope="session")
+def postgres_log(stack: Settings) -> Callable[[], str]:
+    """Reads what the test stack's Postgres has logged so far."""
+
+    def read() -> str:
+        logs = _compose("logs", "--no-log-prefix", "postgres")
+        return logs.stdout + logs.stderr
+
+    return read
 
 
 @pytest.fixture(scope="session")

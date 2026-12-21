@@ -1,5 +1,6 @@
 import dataclasses
 import time
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from typing import Any
 
@@ -429,3 +430,133 @@ def test_a_role_that_is_a_member_of_another_role_is_refused_and_nothing_changes(
             _as_reader(seeded, user="lab_member", password="new-pw")
     finally:
         _drop_role(seeded, "lab_member")
+
+
+@pytest.fixture
+def holder(seeded: Settings) -> Iterator[psycopg.Connection[Any]]:
+    """The owner's connection, beside a role `lab_holder` with no right of its own and a table
+    `extra` that is none of the 17. Both are gone afterwards."""
+    with psycopg.connect(seeded.postgres_dsn, autocommit=True) as connection:
+        connection.execute("create role lab_holder login password 'old-password'")
+        connection.execute("create table extra (n integer generated always as identity)")
+        try:
+            yield connection
+        finally:
+            connection.execute("drop table extra")
+            _drop_role(seeded, "lab_holder")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "grant select on extra to lab_holder",
+        "grant select (n) on extra to lab_holder",
+        "alter table extra owner to lab_holder",
+        "grant usage on sequence extra_n_seq to lab_holder",
+        "grant create on schema public to lab_holder",
+        "grant select on pg_authid to lab_holder",
+        "grant execute on function pg_read_file(text) to lab_holder",
+        "grant temporary on database lab to lab_holder",
+        "grant connect on database postgres to lab_holder",
+        "grant set on parameter log_min_messages to lab_holder",
+        "alter default privileges grant select on tables to lab_holder",
+    ],
+)
+def test_a_role_that_holds_a_right_outside_the_17_tables_is_refused_and_nothing_changes(
+    seeded: Settings,
+    taxonomy: Taxonomy,
+    dataset: Dataset,
+    holder: psycopg.Connection[Any],
+    statement: str,
+) -> None:
+    holder.execute(statement.encode())
+    before = _counts(holder)
+
+    with psycopg.connect(seeded.postgres_dsn) as connection:
+        with pytest.raises(load.ReaderError) as caught:
+            load.rebuild(connection, taxonomy, dataset, load.Reader("lab_holder", "new-password"))
+
+    assert str(caught.value) == "the reader holds a right outside the 17 tables"
+    assert _counts(holder) == before
+    with _as_reader(seeded, user="lab_holder", password="old-password") as old:
+        assert old.execute("select 1").fetchone() == (1,)
+
+
+def test_a_right_that_everyone_holds_is_no_right_of_the_role(
+    seeded: Settings, taxonomy: Taxonomy, dataset: Dataset, holder: psycopg.Connection[Any]
+) -> None:
+    holder.execute("grant select on extra to public")
+
+    # The second rebuild meets a role that holds the grants on the 17 tables from the first.
+    for _ in range(2):
+        with psycopg.connect(seeded.postgres_dsn) as connection:
+            load.rebuild(connection, taxonomy, dataset, load.Reader("lab_holder", "new-password"))
+
+    with psycopg.connect(seeded.postgres_dsn) as connection:
+        load.rebuild(connection, taxonomy, dataset, _reader(seeded))
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["create", "alter"])
+def test_a_role_statement_that_fails_leaves_no_verifier_in_the_servers_log(
+    seeded: Settings,
+    taxonomy: Taxonomy,
+    dataset: Dataset,
+    postgres_log: Callable[[], str],
+    monkeypatch: pytest.MonkeyPatch,
+    exists: bool,
+) -> None:
+    # Another session changes the same role and does not commit, so the statement waits for it
+    # until the lock timeout ends the wait.
+    monkeypatch.setattr(load, "LOCK_TIMEOUT", "300ms")
+    name = "lab_logged"
+    logged = len(postgres_log())
+    try:
+        with psycopg.connect(seeded.postgres_dsn) as other:
+            other.execute(f"create role {name}".encode())
+            if exists:
+                other.commit()
+                other.execute(f"alter role {name} connection limit 5".encode())
+            with psycopg.connect(seeded.postgres_dsn) as connection:
+                with pytest.raises(psycopg.errors.LockNotAvailable):
+                    load.rebuild(connection, taxonomy, dataset, load.Reader(name, "new-password"))
+            other.rollback()
+    finally:
+        _drop_role(seeded, name)
+
+    log = postgres_log()[logged:]
+    assert "canceling statement due to lock timeout" in log
+    assert "SCRAM-SHA-256$" not in log
+
+
+def test_the_setting_of_the_servers_log_is_put_back_after_the_role_statement(
+    seeded: Settings,
+) -> None:
+    with psycopg.connect(seeded.postgres_dsn) as connection, connection.cursor() as cursor:
+        cursor.execute("set local log_min_error_statement = 'warning'")
+        load._admit(cursor, load.Reader("lab_logged", "new-password"))
+        kept = cursor.execute("show log_min_error_statement").fetchone()
+        connection.rollback()
+
+    assert kept == ("warning",)
+
+
+def test_an_owner_that_may_not_change_the_servers_log_still_rebuilds(
+    seeded: Settings, taxonomy: Taxonomy, dataset: Dataset
+) -> None:
+    own = make_conninfo(
+        seeded.postgres_dsn, dbname="lab_built", user="lab_builder", password="builder-password"
+    )
+    with psycopg.connect(seeded.postgres_dsn, autocommit=True) as owner:
+        owner.execute("create role lab_builder login createrole password 'builder-password'")
+        owner.execute("create database lab_built owner lab_builder")
+        try:
+            with psycopg.connect(own) as connection:
+                load.rebuild(connection, taxonomy, dataset, load.Reader("lab_low", "low-password"))
+            with _as_reader(
+                seeded, dbname="lab_built", user="lab_low", password="low-password"
+            ) as reader:
+                assert reader.execute("select count(*) from lot").fetchone() == (600,)
+        finally:
+            owner.execute("drop database lab_built")
+            _drop_role(seeded, "lab_low")
+            _drop_role(seeded, "lab_builder")

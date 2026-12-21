@@ -323,7 +323,8 @@ access after a rebuild, and it also reads `pg_authid`, where a spike got the sta
 password hash. By Postgres defaults the role can still connect to the other databases of the
 server, execute the functions granted to `public` and read the catalogs. Outside a read-only
 transaction it can change its own password and create temporary tables, so `sql_query` keeps
-every statement in one.
+every statement in one. Since 2026-12-21 the rebuild also refuses a role that holds a right outside
+the 17 tables.
 
 Neo4j Community has no roles, so there is no read-only database user. `graph_query` has three
 defences. It runs in a read transaction, which refuses writes, and a test proves that a `CREATE`
