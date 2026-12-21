@@ -6,6 +6,7 @@ read-only transaction: outside one, that role can still change its own password,
 table and create a large object.
 """
 
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -30,12 +31,9 @@ from semantic_lab.agent.tools.base import (
     table,
     text,
 )
-from semantic_lab.domain.values import json_safe
 
 BUDGET_SECONDS = 30.0
 CURSOR = "answer"
-# `pg_cancel_backend(pg_backend_pid())` cancels a query too, and the budget did not end that one.
-TIMEOUT_REASON = "statement timeout"
 _LOST = "the connection was lost"
 
 SCHEMA = ToolSpec(
@@ -58,7 +56,7 @@ QUERY = ToolSpec(
 @dataclass(frozen=True)
 class Rows:
     columns: tuple[str, ...]
-    rows: list[list[object]]  # each value through json_safe
+    rows: list[list[object]]  # each value as JSON holds it, through `shown`
     more: bool  # the reading stopped at MAX_ROWS rows or past MAX_CHARS characters
 
 
@@ -77,66 +75,81 @@ def read(
     Each fetch takes one row, so the reading stops at the 201st row, or at the row that takes
     the characters past `MAX_CHARS`, and the server is not asked for the rest.
 
+    The server cancels a query for the timeout and for `pg_cancel_backend`, with one SQLSTATE and
+    a message in the server's language. The clock tells them apart: the timeout is never shorter
+    than what is left, so a query cancelled inside the budget was cancelled by something else.
+
     The cursor's `DECLARE` takes nothing but a query, and psycopg sends it as one prepared
     statement, which Postgres refuses when it holds two commands. So the `commit` of
     `select 1; commit` never runs, and no code here looks for a second statement.
 
-    A connection that is not read-only is refused before any statement. So is one whose role is
-    a superuser, because a read-only transaction still lets a superuser read the password hashes
-    and the server's files. The server reports `is_superuser` when the connection opens, so that
-    check sends nothing. A `psycopg.Error` on a connection that is still open is a `ToolError`,
-    and one that leaves it closed is a `ServiceFailure`. The transaction is rolled back either
-    way while the connection is open.
+    A connection `check_connection` refuses gets no statement. A `psycopg.Error` on a connection
+    that is still open is a `ToolError`, and one that leaves it closed is a `ServiceFailure`. The
+    transaction is rolled back either way while the connection is open.
     """
-    if connection.read_only is not True or connection.autocommit:
-        raise ServiceFailure("postgres", "the connection is not read-only")
-    if _lost(connection):
-        raise ServiceFailure("postgres", _LOST)
-    if connection.info.parameter_status("is_superuser") == "on":
-        raise ServiceFailure("postgres", "the connection's role is a superuser")
+    check_connection(connection)
     encoded = _encode(statement)
+    ran_past = f"the query ran past {budget:g} s"
     started = clock()
 
     def left() -> float:
-        remaining = budget - (clock() - started)
-        if remaining <= 0:
-            raise ToolError(f"the query ran past {budget:g} s")
-        return remaining
+        return budget - (clock() - started)
+
+    def limit() -> None:
+        """Hold the next statement to what is left of the budget."""
+        seconds = left()
+        if seconds <= 0:
+            raise ToolError(ran_past)
+        milliseconds = math.ceil(seconds * 1000)
+        connection.execute(f"set local statement_timeout = {milliseconds}".encode())
 
     rows: list[list[object]] = []
     chars = 0
     more = False
     try:
-        _limit(connection, left())
+        limit()
         with connection.cursor(name=CURSOR) as cursor:
             cursor.execute(encoded)
             columns = tuple(column.name for column in cursor.description or ())
             while True:
-                _limit(connection, left())
+                limit()
                 fetched = cursor.fetchmany(1)
                 if not fetched:
                     break
-                row = [json_safe(value) for value in fetched[0]]
+                row = [shown(value) for value in fetched[0]]
                 rows.append(row)
                 if len(rows) > MAX_ROWS:
                     rows.pop()
                     more = True
                     break
-                chars += len(dumps([shown(value) for value in row])) + 2
+                chars += len(dumps(row)) + 2
                 if chars > MAX_CHARS:
                     more = True
                     break
     except psycopg.Error as error:
         if _lost(connection):
             raise ServiceFailure("postgres", _LOST) from None
-        if isinstance(error, errors.QueryCanceled) and TIMEOUT_REASON in str(error):
-            raise ToolError(f"the query ran past {budget:g} s") from None
+        if isinstance(error, errors.QueryCanceled) and left() <= 0:
+            raise ToolError(ran_past) from None
         raise ToolError(_detail(error)) from None
-    except RecursionError:  # a value inside a value, which the driver or str() cannot walk
+    except RecursionError:  # a value inside a value, which the driver cannot walk
         raise ToolError("a value in the result holds lists or maps nested too deep") from None
     finally:
         _roll_back(connection)
     return Rows(columns, rows, more)
+
+
+def check_connection(connection: psycopg.Connection[Any]) -> None:
+    """`ServiceFailure` for a connection no statement of a model may run on: one that is not
+    read-only, one that is lost, and one whose role is a superuser, because a read-only
+    transaction still lets a superuser read the password hashes and the server's files. The
+    server reports `is_superuser` when the connection opens, so the check sends nothing."""
+    if connection.read_only is not True or connection.autocommit:
+        raise ServiceFailure("postgres", "the connection is not read-only")
+    if _lost(connection):
+        raise ServiceFailure("postgres", _LOST)
+    if connection.info.parameter_status("is_superuser") == "on":
+        raise ServiceFailure("postgres", "the connection's role is a superuser")
 
 
 def _lost(connection: psycopg.Connection[Any]) -> bool:
@@ -150,11 +163,6 @@ def _encode(statement: str) -> bytes:
     if "\x00" in statement:
         raise ToolError("sql holds a NUL character")
     return statement.encode()
-
-
-def _limit(connection: psycopg.Connection[Any], seconds: float) -> None:
-    milliseconds = max(1, int(seconds * 1000))
-    connection.execute(f"set local statement_timeout = {milliseconds}".encode())
 
 
 def _roll_back(connection: psycopg.Connection[Any]) -> None:

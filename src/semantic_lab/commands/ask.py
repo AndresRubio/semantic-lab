@@ -30,7 +30,6 @@ from semantic_lab.semantic.client import Cube
 
 TRACES = Path("traces")
 ARGUMENT_CHARS = 200
-READER_HINT = "the seed command makes the reader role"
 # The run blanks each secret wherever it appears, so a short one such as `sql` would blank the
 # word in the prompt, the profile's name and the cells of an answer.
 MIN_SECRET_CHARS = 8
@@ -199,13 +198,10 @@ def _open(profile: str, directory: Path, settings: config.Settings, stack: ExitS
     tables = None
     if "sql" in groups:
         try:
-            connection = pg.connect(settings.postgres_reader_dsn)
+            connection = pg.connect_reader(settings.postgres_reader_dsn)
         except pg.ConnectError as error:
-            hint = f"; {READER_HINT}" if error.login_refused else ""
-            raise _Refused(f"postgres: {error}{hint}") from None
+            raise _Refused(f"postgres: {error}") from None
         stack.callback(connection.close)
-        # Every transaction is read-only, so the reader cannot write what its grants allow.
-        connection.read_only = True
         tables = load.tables_sql()
     return Stores(
         taxonomy=taxonomy,

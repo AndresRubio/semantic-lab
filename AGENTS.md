@@ -41,7 +41,8 @@ Every package in the tree below exists.
 ```
 src/semantic_lab/
   config.py        the settings and config.load, the reader's DSN included
-  pg.py            opens every Postgres connection, with a timeout and an error with no credential
+  pg.py            opens every Postgres connection, the reader's read-only one included, with a
+                   timeout and an error with no credential
   bolt.py          opens every Neo4j driver, with a timeout, no notifications from the server and
                    an error with no credential
   probes.py        one probe per service
@@ -98,7 +99,10 @@ the same seed gives the same rows.
 
 A tool receives its connection from the command, cuts its result at 200 rows or 6,000
 characters, whichever comes first, and says so in the result. `agent/` imports `domain/`,
-`graph/` and `semantic/` only, and the command opens every connection and passes it in.
+`graph/` and `semantic/` only, and the command opens every connection and passes it in. A model can
+end its own Postgres connection with `pg_terminate_backend`, and the run then ends as
+`service_error`, as it does for any lost connection. The memory one huge cell takes is not bounded,
+because the driver loads a value whole before the tool can cut it.
 
 ## When the generator changes
 

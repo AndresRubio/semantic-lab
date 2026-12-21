@@ -175,8 +175,9 @@ connection opens, so that check sends no statement.
   the password hashes and the server's files and writes nothing, and it reads the 17 tables
   whole, so a file of runs holds rows of the data: run it against a throwaway stack only and
   read a file of runs before committing it. A result of more than 200 rows or 6,000 characters
-  is a `wrong_rows` run with no rows. A reader DSN whose role is a superuser makes every run an
-  `sql_error` with `postgres: the connection's role is a superuser`. It writes one line for each
+  is a `wrong_rows` run with no rows. A reader DSN whose role is a superuser ends the command before
+  any model is asked, with `postgres: the connection's role is a superuser`, and a role the server
+  refuses ends it with the same hint about the seed command as in `ask`. It writes one line for each
   run to the `--out` file, which must not exist, and prints one line for each model at the end.
   `--reply json` takes the query through Ollama's structured output where `fenced` takes it from
   a ```` ```sql ```` block.
@@ -186,8 +187,8 @@ connection opens, so that check sends no statement.
   a run that wrote no line leaves no file. It exits 0, 1 when a model could not be loaded or
   could not be unloaded, Postgres is down, a query ended the connection, the run was
   interrupted, the question files cannot be read or the `--out` file cannot be written,
-  and 2 on a bad argument, a model named twice, a missing setting or an `--out` path that
-  exists.
+  and 2 on a bad argument, a model named twice, a missing setting, a reader DSN whose role is a
+  superuser or an `--out` path that exists.
   The runs behind the figures in `measured-facts.md` are in `questions/baseline/`. They were
   made on 2026-12-09 over the 8 development questions of that day, and the three models took
   about 40 minutes for both reply forms. The tool now asks the 18 development questions, so a

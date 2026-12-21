@@ -29,8 +29,9 @@ def json_safe(value: object) -> object:
     A number, a text, a date and a null stay as they are. A number no float can hold becomes
     its text: an infinity, a NaN and a numeric beyond the largest float, which as a whole
     number may have more digits than Python agrees to print. So does a type the stored answers
-    never hold, an interval or an array. No stored value equals such a text, so the answer is
-    scored wrong and the run goes on.
+    never hold, such as an interval. No stored value equals such a text, so the answer is
+    scored wrong and the run goes on. The rule is for one plain value: the tools walk a list or
+    a map with `agent.tools.base.shown`, which brings each value in it here.
     """
     if isinstance(value, Decimal):
         return (

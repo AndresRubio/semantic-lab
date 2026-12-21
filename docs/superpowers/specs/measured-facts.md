@@ -748,7 +748,8 @@ measured on the test stack, and the third needs no server:
   true for a missing database as well as for a wrong password. Under SCRAM a role that does not
   exist gets the same `password authentication failed for user` text as a wrong password, and a
   missing database gets `database "..." does not exist`. So `pg.connect` tells a refused login
-  by that text, and the `ask` command adds its hint about the seed command to that one alone.
+  by that text, and `pg.connect_reader`, which the `ask` command and the SQL baseline share, adds the
+  hint about the seed command to that one alone.
   `test_a_reader_the_server_refuses_names_the_seed_command` in `tests/commands/test_ask_db.py`
   holds the wrong password and the missing role.
 - A password with an `@` that the DSN does not escape ends at that `@`, and the driver takes
@@ -804,6 +805,15 @@ scripts that were not kept, so each entry says which test holds it.
   one gave `Error: Connection terminated unexpectedly`. `SERVICE_PREFIXES` in
   `semantic/client.py` holds the start of these four texts, and the same test in
   `tests/semantic/test_client.py` holds each. The database tests make no Cube fail.
+- `sql_query` shows a `json`, `jsonb` or array cell as the JSON it is, down to 20 levels, where it
+  showed Python's text of it before (`{'k': 1.5}`). `[1.50, 2, NaN]` as `numeric[]` comes out as
+  `[1.5, 2, "NaN"]`, and a `jsonb` value 1,200 or 5,000 lists deep as 20 lists around
+  `"nested too deep"`. The cases of `tests/agent/tools/test_sql_db.py` hold these. A `jsonb` integer of
+  more than 4,300 digits still raises `ValueError` in the driver, which ends the run. No test
+  holds that one.
+- A query cancelled by the timeout and one cancelled by `pg_cancel_backend` have the same SQLSTATE,
+  so the tool tells them apart by its own clock. The timeout it sets is rounded up to the
+  millisecond, so the server never cancels a query inside the budget.
 
 ### Facts from the spike of 2026-12-18
 

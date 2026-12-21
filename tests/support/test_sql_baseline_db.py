@@ -1,36 +1,32 @@
+import io
 import json
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
 from semantic_lab import pg
 from semantic_lab.agent.tools import sql as sql_tools
 from semantic_lab.agent.tools.base import MAX_CHARS, MAX_ROWS
 from semantic_lab.config import Settings
-from semantic_lab.domain.values import to_json_rows
 from semantic_lab.evals import questions
 from semantic_lab.evals.questions import Question
-from tests.support import sql_baseline
+from tests.support import envfile, sql_baseline
 from tests.support.paths import ROOT
 
+STACK_ENV = ROOT / "tests" / "stack.env"
 QUESTIONS = ROOT / "questions"
 
 pytestmark = pytest.mark.db
 
 
-def reader(seeded: Settings) -> psycopg.Connection[Any]:
-    """A connection as the reader role, read-only, the way `main` opens one."""
-    opened = pg.connect(seeded.postgres_reader_dsn)
-    opened.read_only = True
-    return opened
-
-
 @pytest.fixture
 def connection(seeded: Settings) -> Iterator[psycopg.Connection[Any]]:
-    with reader(seeded) as opened:
+    with pg.connect_reader(seeded.postgres_reader_dsn) as opened:
         yield opened
 
 
@@ -38,7 +34,7 @@ def rows_of(
     connection: psycopg.Connection[Any], statement: str, budget: float = sql_tools.BUDGET_SECONDS
 ) -> tuple[list[list[object]] | None, str]:
     result, detail = sql_baseline.run(connection, statement, budget)
-    return (None if result is None else to_json_rows(result.rows)), detail
+    return (None if result is None else result.rows), detail
 
 
 def test_the_reference_query_of_every_development_question_is_judged_correct(
@@ -217,7 +213,7 @@ def test_a_number_of_thousands_of_digits_is_judged_wrong_and_can_be_written(
 def test_a_query_that_ends_its_own_connection_is_an_sql_error_and_leaves_it_closed(
     seeded: Settings,
 ) -> None:
-    with reader(seeded) as own:
+    with pg.connect_reader(seeded.postgres_reader_dsn) as own:
         result, detail = sql_baseline.run(own, "select pg_terminate_backend(pg_backend_pid())")
 
         assert result is None
@@ -283,7 +279,7 @@ def test_the_reader_role_cannot_read_what_the_server_keeps_from_it(
     assert detail.startswith("InsufficientPrivilege: ")
 
 
-def test_values_json_cannot_hold_come_back_as_text_that_can_be_written(
+def test_every_value_comes_back_in_a_form_that_can_be_written(
     connection: psycopg.Connection[Any], seeded: Settings
 ) -> None:
     statement = (
@@ -295,8 +291,8 @@ def test_values_json_cannot_hold_come_back_as_text_that_can_be_written(
 
     assert rows is not None
     assert rows[0][0] == 59
-    assert isinstance(rows[0][1], str) and isinstance(rows[0][2], str)
-    assert rows[0][3:] == [12.5, "2025-03-01", None]
+    assert isinstance(rows[0][1], str)
+    assert rows[0][2:] == [[1.5, 2.5], 12.5, "2025-03-01", None]
     assert json.loads(json.dumps(rows)) == rows
 
 
@@ -306,3 +302,49 @@ def test_a_percent_sign_and_a_brace_in_a_query_are_sent_as_they_are(
     rows, detail = rows_of(connection, "select 'a%s{b}' like 'a%' as found")
 
     assert (rows, detail) == ([[True]], "")
+
+
+def refused(
+    env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[int, str]:
+    """The exit code and stderr of `main` for a reader it cannot use: no model is asked."""
+    monkeypatch.setattr(sql_baseline, "chat", lambda *args: pytest.fail("a model was asked"))
+    out, err = io.StringIO(), io.StringIO()
+    out_file = tmp_path / "runs.jsonl"
+    argv = [
+        "--reply", "fenced", "--out", str(out_file), "--questions-dir", str(QUESTIONS), "small"
+    ]
+    code = sql_baseline.main(argv, env, out, err)
+    assert out.getvalue() == ""
+    assert not out_file.exists()
+    return code, err.getvalue()
+
+
+def test_a_reader_setting_that_names_a_superuser_ends_the_run_before_any_model(
+    seeded: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = envfile.read(STACK_ENV)
+    env["SEMANTIC_LAB_POSTGRES_READER_DSN"] = env["SEMANTIC_LAB_POSTGRES_DSN"]
+
+    assert refused(env, tmp_path, monkeypatch) == (
+        2, "postgres: the connection's role is a superuser\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"password": "not-the-reader-password"}, {"user": "nobody_here", "password": "nobody-pass-1"}],
+)
+def test_a_reader_the_server_refuses_names_the_seed_command(
+    seeded: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes: dict[str, str]
+) -> None:
+    env = envfile.read(STACK_ENV)
+    env["SEMANTIC_LAB_POSTGRES_READER_DSN"] = make_conninfo(seeded.postgres_reader_dsn, **changes)
+
+    code, err = refused(env, tmp_path, monkeypatch)
+
+    assert code == 1
+    assert err.startswith("postgres: OperationalError: ")
+    assert err.endswith("; the seed command makes the reader role\n")
+    assert len(err.splitlines()) == 1
+    assert changes["password"] not in err

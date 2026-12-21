@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 import pytest
 
+from semantic_lab import pg
 from semantic_lab.agent.model import ModelFailure
 from semantic_lab.agent.tools.base import MAX_CHARS, MAX_ROWS, ServiceFailure, ToolError
 from semantic_lab.agent.tools.sql import Rows
@@ -349,9 +350,25 @@ def test_the_summary_of_no_runs_is_empty() -> None:
     assert sql_baseline.summary([], 4) == []
 
 
+class FakeInfo:
+    def __init__(self, superuser: str) -> None:
+        self.superuser = superuser
+
+    def parameter_status(self, name: str) -> str | None:
+        return self.superuser if name == "is_superuser" else None
+
+
 class FakeConnection:
     read_only = False
+    autocommit = False
     closed = False
+    broken = False
+
+    def __init__(self, superuser: str = "off") -> None:
+        self.info = FakeInfo(superuser)
+
+    def close(self) -> None:
+        self.closed = True
 
     def __enter__(self) -> "FakeConnection":
         return self
@@ -491,6 +508,40 @@ def test_the_run_connects_as_the_reader_and_every_transaction_is_read_only(
     assert code == 0
     assert dsns == [envfile.read(STACK_ENV)["SEMANTIC_LAB_POSTGRES_READER_DSN"]]
     assert opened.read_only is True
+
+
+def test_a_reader_that_is_a_superuser_exits_2_before_any_model_and_leaves_no_file(
+    directory: Path, tmp_path: Path, faked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = Model()
+    monkeypatch.setattr(sql_baseline.pg, "connect", lambda dsn: FakeConnection(superuser="on"))
+    monkeypatch.setattr(sql_baseline, "chat", model)
+    out_file = tmp_path / "runs.jsonl"
+
+    code, lines, err = run_main(directory, out_file, "small")
+
+    assert (code, lines) == (2, [])
+    assert err == "postgres: the connection's role is a superuser\n"
+    assert model.calls == []
+    assert faked == []
+    assert not out_file.exists()
+
+
+def test_a_reader_the_server_refuses_exits_1_and_names_the_seed_command(
+    directory: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(dsn: str) -> None:
+        raise pg.ConnectError("OperationalError: password authentication failed", login_refused=True)
+
+    monkeypatch.setattr(sql_baseline.pg, "connect", refuse)
+
+    code, lines, err = run_main(directory, tmp_path / "runs.jsonl", "small")
+
+    assert (code, lines) == (1, [])
+    assert err == (
+        "postgres: OperationalError: password authentication failed; "
+        "the seed command makes the reader role\n"
+    )
 
 
 def test_a_model_that_cannot_be_loaded_is_named_and_the_next_one_is_still_asked(

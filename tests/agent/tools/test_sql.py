@@ -1,5 +1,6 @@
 import inspect
 import json
+import sys
 import time
 from datetime import date, timedelta
 from decimal import Decimal
@@ -10,7 +11,14 @@ import pytest
 from psycopg import errors
 
 from semantic_lab.agent.tools import sql as sql_tools
-from semantic_lab.agent.tools.base import MAX_CHARS, MAX_ROWS, ServiceFailure, Tool, ToolError
+from semantic_lab.agent.tools.base import (
+    MAX_CHARS,
+    MAX_DEPTH,
+    MAX_ROWS,
+    ServiceFailure,
+    Tool,
+    ToolError,
+)
 from semantic_lab.agent.tools.sql import BUDGET_SECONDS, QUERY, SCHEMA, Rows, read
 
 
@@ -265,23 +273,44 @@ def test_the_message_names_the_default_budget_as_30() -> None:
     assert refusal_of(connection) == "the query ran past 30 s"
 
 
-def test_a_query_the_server_cancels_is_a_tool_error_with_the_budget() -> None:
-    connection = FakeConnection(endless=True)
-    connection.fetch_error = errors.QueryCanceled(
-        "canceling statement due to statement timeout"
-    )
+@pytest.mark.parametrize(
+    "message",
+    [
+        "canceling statement due to statement timeout",
+        "cancelando la sentencia debido a que se agotó el tiempo de espera de sentencias",
+    ],
+)
+def test_a_query_cancelled_once_the_budget_is_spent_is_a_tool_error_with_the_budget(
+    message: str,
+) -> None:
+    connection = FakeConnection(endless=True, step=2.0)
+    connection.fetch_error = errors.QueryCanceled(message)
 
     assert refusal_of(connection, budget=2.0) == "the query ran past 2 s"
     assert connection.events[-1] == "rollback"
 
 
-def test_a_query_that_cancels_itself_is_no_budget_that_ran_out() -> None:
-    connection = FakeConnection(endless=True)
-    connection.fetch_error = errors.QueryCanceled("canceling statement due to user request")
+@pytest.mark.parametrize(
+    "message",
+    [
+        "canceling statement due to user request",
+        "cancelando la sentencia debido a una petición del usuario",
+    ],
+)
+def test_a_query_cancelled_inside_the_budget_is_no_budget_that_ran_out(message: str) -> None:
+    connection = FakeConnection(endless=True, step=0.5)
+    connection.fetch_error = errors.QueryCanceled(message)
 
-    assert refusal_of(connection, budget=2.0) == (
-        "QueryCanceled: canceling statement due to user request"
-    )
+    assert refusal_of(connection, budget=2.0) == f"QueryCanceled: {message}"
+
+
+def test_the_timeout_is_never_shorter_than_what_is_left_of_the_budget() -> None:
+    # One that ended before the budget did would read as a query that somebody else cancelled.
+    connection = FakeConnection([(1,)], step=0.0004)
+
+    run(connection, budget=2.0)
+
+    assert connection.timeouts == [2000, 2000, 2000]
 
 
 def test_a_201st_row_stops_the_reading_and_is_not_kept() -> None:
@@ -334,7 +363,6 @@ def test_a_value_no_json_holds_becomes_a_text() -> None:
         date(2025, 3, 18),
         None,
         True,
-        [1, 2],
         b"\x00\xff",
     )
     connection = FakeConnection([values], columns=tuple(f"c{n}" for n in range(len(values))))
@@ -347,13 +375,44 @@ def test_a_value_no_json_holds_becomes_a_text() -> None:
         "inf",
         "nan",
         "1 day, 0:00:00",
-        Decimal("1.50"),
-        date(2025, 3, 18),
+        1.5,
+        "2025-03-18",
         None,
         True,
-        "[1, 2]",
         "b'\\x00\\xff'",
     ]
+
+
+def test_a_json_cell_and_an_array_keep_their_structure_with_each_value_as_a_plain_cell() -> None:
+    values: tuple[object, ...] = (
+        {"k": 1.5, "on": True, "none": None, "list": [1, {"far": float("inf")}]},
+        [Decimal("1.50"), Decimal("2"), Decimal("NaN"), date(2025, 3, 18), timedelta(days=1)],
+        [[1, 2], [3, 4]],
+        [],
+        {},
+    )
+    connection = FakeConnection([values], columns=("a", "b", "c", "d", "e"))
+
+    assert run(connection).rows == [
+        [
+            {"k": 1.5, "on": True, "none": None, "list": [1, {"far": "inf"}]},
+            [1.5, 2, "NaN", "2025-03-18", "1 day, 0:00:00"],
+            [[1, 2], [3, 4]],
+            [],
+            {},
+        ]
+    ]
+
+
+def test_a_json_cell_nested_past_the_recursion_limit_is_cut_at_the_depth_a_tool_shows() -> None:
+    deep: list[object] = []
+    for _ in range(sys.getrecursionlimit() * 3):
+        deep = [deep]
+    connection = FakeConnection([(deep,)])
+
+    cell = run(connection).rows[0][0]
+
+    assert json.dumps(cell) == "[" * MAX_DEPTH + '"nested too deep"' + "]" * MAX_DEPTH
 
 
 def test_a_server_error_is_a_tool_error_of_its_class_and_first_line() -> None:
