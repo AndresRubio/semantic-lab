@@ -99,4 +99,8 @@ the rest of such a line as more options, so it has no place for a reason. Waive 
 - A new runtime dependency needs the owner's yes. The runtime dependencies today are `httpx`,
   `psycopg[binary]`, `neo4j`, `rdflib`, `pyshacl` and `pyyaml`. Each one is a cost the owner pays on every upgrade.
 - Names are English, because the repository will be shown to interviewers.
+- A function stays within the complexity and the number of statements that `pyproject.toml` sets,
+  and ruff checks both. Each limit is the worst value the code had when it was set. Split a
+  function that goes over it instead of raising the limit, and lower the limit when the worst
+  function is split.
 - `ruff check` and `mypy` pass. There is no formatter.
