@@ -174,3 +174,37 @@ def test_a_closed_port_is_no_refused_login() -> None:
         pg.connect(DSN, timeout=2)
 
     assert raised.value.login_refused is False
+
+
+class FakeConnection:
+    read_only: bool | None = None
+
+
+def test_connect_reader_opens_a_connection_whose_transactions_are_read_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened = FakeConnection()
+    monkeypatch.setattr(pg, "connect", lambda dsn: opened)
+
+    assert pg.connect_reader(DSN) is opened
+    assert opened.read_only is True
+
+
+@pytest.mark.parametrize(
+    ("refused", "line"),
+    [(True, "OperationalError: no; the seed command makes the reader role"),
+     (False, "OperationalError: no")],
+)
+def test_connect_reader_names_the_seed_command_for_a_refused_login_alone(
+    monkeypatch: pytest.MonkeyPatch, refused: bool, line: str
+) -> None:
+    def fail(dsn: str) -> None:
+        raise pg.ConnectError("OperationalError: no", login_refused=refused)
+
+    monkeypatch.setattr(pg, "connect", fail)
+
+    with pytest.raises(pg.ConnectError) as raised:
+        pg.connect_reader(DSN)
+
+    assert str(raised.value) == line
+    assert raised.value.login_refused is refused

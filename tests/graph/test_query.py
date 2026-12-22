@@ -2,10 +2,16 @@ from datetime import date
 
 import neo4j
 import pytest
-from neo4j.exceptions import Neo4jError
+from neo4j.exceptions import BrokenRecordError, Neo4jError
+from neo4j.graph import Graph, Node, Path
 from neo4j.time import Date, DateTime
+from neo4j.vector import Vector
 
 from semantic_lab.graph import query
+
+UNREADABLE = (
+    "a value in the result cannot be read, such as a date before year 1 or after 9999"
+)
 
 
 def test_a_date_becomes_a_native_date() -> None:
@@ -31,7 +37,61 @@ def test_another_temporal_type_names_the_column() -> None:
     with pytest.raises(query.QueryError) as raised:
         query._plain("when", DateTime(2025, 3, 18, 1, 2, 3))
 
-    assert str(raised.value) == "column when holds a DateTime: return its properties"
+    assert str(raised.value) == (
+        "column when holds a DateTime: put toString() around the value, or return one part of it"
+    )
+
+
+def test_a_vector_says_to_put_to_string_around_it() -> None:
+    with pytest.raises(query.QueryError) as raised:
+        query._plain("v", [Vector([1.0, 2.0], "f32")])
+
+    assert str(raised.value) == "column v holds a vector: put toString() around the value"
+
+
+def test_a_relationship_says_to_return_its_type_and_properties() -> None:
+    graph = Graph()
+    held = graph.relationship_type("CONTAINS")(graph, "5:x:1", 1, {"kg": 2.5})
+
+    with pytest.raises(query.QueryError) as raised:
+        query._plain("rels", [held])
+
+    assert str(raised.value) == (
+        "column rels holds a relationship: for a relationship r, return type(r) and the "
+        "properties you want by name"
+    )
+
+
+def test_a_path_says_what_a_path_has() -> None:
+    graph = Graph()
+    start, end = (Node(graph, f"4:x:{n}", n, ["Lot"], {}) for n in (1, 2))
+    step = graph.relationship_type("NEXT")(graph, "5:x:1", 1, {})
+    step._start_node, step._end_node = start, end
+
+    with pytest.raises(query.QueryError) as raised:
+        query._plain("p", Path(start, step))
+
+    assert str(raised.value) == (
+        "column p holds a path: for a path p, return length(p), or a list such as "
+        "[n IN nodes(p) | n.code] or [r IN relationships(p) | type(r)]"
+    )
+
+
+@pytest.mark.parametrize("value", [object(), [object()], {"a": [object()]}], ids=["bare", "list", "map"])
+def test_a_value_the_driver_could_not_read_is_said_plainly_with_no_class_name(value: object) -> None:
+    with pytest.raises(query.QueryError) as raised:
+        query._plain("d", value)
+
+    assert str(raised.value) == UNREADABLE
+
+
+def test_a_record_the_driver_could_not_read_is_said_the_same_way() -> None:
+    driver = _failing_driver(BrokenRecordError("Record contains broken data"))
+
+    with pytest.raises(query.QueryError) as raised:
+        query.read(driver, "RETURN date({year: 10000}) AS d")
+
+    assert str(raised.value) == UNREADABLE
 
 
 def test_a_value_inside_a_list_names_the_column_too() -> None:
@@ -199,7 +259,7 @@ def test_a_show_or_terminate_in_a_text_with_a_call_gives_the_call_reason() -> No
 
 
 def test_read_refuses_show_and_terminate_before_it_opens_a_session() -> None:
-    driver: neo4j.Driver = _NoDriver()  # type: ignore[assignment]
+    driver = _no_driver()
 
     for cypher, reason in (
         ("SHOW USERS YIELD user RETURN user", SHOW_REASON),
@@ -231,6 +291,10 @@ class _NoDriver:
         raise AssertionError("a refused query opened a session")
 
 
+def _no_driver() -> neo4j.Driver:
+    return _NoDriver()  # type: ignore[return-value]  # read only ever asks a driver for a session
+
+
 @pytest.mark.parametrize(
     ("cypher", "reason"),
     [
@@ -240,7 +304,7 @@ class _NoDriver:
     ],
 )
 def test_read_raises_the_reason_before_it_opens_a_session(cypher: str, reason: str) -> None:
-    driver: neo4j.Driver = _NoDriver()  # type: ignore[assignment]
+    driver = _no_driver()
 
     with pytest.raises(query.QueryError) as raised:
         query.read(driver, cypher)
@@ -252,7 +316,9 @@ def test_a_column_name_with_a_line_break_keeps_the_error_on_one_line() -> None:
     with pytest.raises(query.QueryError) as raised:
         query._plain("a\nb\r\nc\u2028d", DateTime(2025, 3, 18, 1, 2, 3))
 
-    assert str(raised.value) == "column a b c d holds a DateTime: return its properties"
+    assert str(raised.value) == (
+        "column a b c d holds a DateTime: put toString() around the value, or return one part of it"
+    )
 
 
 class _FailingSession:
@@ -277,6 +343,10 @@ class _FailingDriver:
         return _FailingSession(self.error)
 
 
+def _failing_driver(error: Exception) -> neo4j.Driver:
+    return _FailingDriver(error)  # type: ignore[return-value]  # read only ever asks a driver for a session
+
+
 RETRY_TEXT = (
     "The transaction has been terminated. Retry your operation in a new transaction, and you "
     "should see a successful result. The transaction has not completed within the timeout."
@@ -288,7 +358,7 @@ def test_a_query_the_timeout_stopped_says_how_long_it_ran_and_not_to_retry() -> 
         code="Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration",
         message=RETRY_TEXT,
     )
-    driver: neo4j.Driver = _FailingDriver(error)  # type: ignore[assignment]
+    driver = _failing_driver(error)
 
     with pytest.raises(query.QueryError) as raised:
         query.read(driver, "RETURN 1", timeout=2.5)
@@ -300,9 +370,60 @@ def test_another_refusal_of_the_server_keeps_its_class_and_first_line() -> None:
     error = Neo4jError._hydrate_neo4j(
         code="Neo.ClientError.Statement.SyntaxError", message="Invalid input 'X'\nat line 1"
     )
-    driver: neo4j.Driver = _FailingDriver(error)  # type: ignore[assignment]
+    driver = _failing_driver(error)
 
     with pytest.raises(query.QueryError) as raised:
         query.read(driver, "X")
 
     assert str(raised.value) == "CypherSyntaxError: Invalid input 'X'"
+
+
+SERVICE_CODES = [
+    ("Neo.ClientError.Security.Unauthorized", "AuthError"),
+    ("Neo.ClientError.Security.CredentialsExpired", "ClientError"),
+    ("Neo.ClientError.Security.TokenExpired", "TokenExpired"),
+    ("Neo.ClientError.Security.AuthenticationRateLimit", "ClientError"),
+    ("Neo.TransientError.Database.DatabaseUnavailable", "TransientError"),
+    ("Neo.TransientError.General.DatabaseUnavailable", "DatabaseUnavailable"),
+    ("Neo.TransientError.Transaction.DeadlockDetected", "TransientError"),
+    ("Neo.DatabaseError.General.UnknownError", "DatabaseError"),
+    ("Neo.DatabaseError.Transaction.TransactionCommitFailed", "DatabaseError"),
+]
+
+
+@pytest.mark.parametrize(("code", "name"), SERVICE_CODES)
+def test_a_failure_of_the_server_passes_through_as_the_driver_raised_it(
+    code: str, name: str
+) -> None:
+    error = Neo4jError._hydrate_neo4j(code=code, message="a syntax error, says the text")
+    driver = _failing_driver(error)
+
+    with pytest.raises(Neo4jError) as raised:
+        query.read(driver, "RETURN 1")
+
+    assert raised.value is error
+    assert type(error).__name__ == name
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "Neo.ClientError.Statement.SemanticError",
+        "Neo.ClientError.Statement.ArithmeticError",
+        "Neo.ClientError.Statement.AccessMode",
+        "Neo.ClientError.Security.Forbidden",
+        "Neo.ClientError.Database.DatabaseNotFound",  # `USE nothere`, which the text chose
+        "Neo.TransientError.General.MemoryPoolOutOfMemoryError",
+        "Neo.TransientError.General.OutOfMemoryError",
+        # A shortest path from a node to itself, or a unit `date.truncate` does not have
+        "Neo.DatabaseError.Statement.ExecutionFailed",
+    ],
+)
+def test_what_another_query_would_not_meet_is_a_query_error(code: str) -> None:
+    error = Neo4jError._hydrate_neo4j(code=code, message="the database is unavailable")
+    driver = _failing_driver(error)
+
+    with pytest.raises(query.QueryError) as raised:
+        query.read(driver, "RETURN 1")
+
+    assert str(raised.value) == f"{type(error).__name__}: the database is unavailable"

@@ -16,6 +16,8 @@ LOGIN_REFUSED = re.compile(
     r'password authentication failed|role ".*" does not exist|no password supplied'
 )
 
+READER_HINT = "the seed command makes the reader role"
+
 
 class ConnectError(Exception):
     """Why a connection could not be opened, as one line that holds no credential.
@@ -45,6 +47,19 @@ def connect(dsn: str, timeout: int = CONNECT_TIMEOUT_SECONDS) -> psycopg.Connect
     except psycopg.Error as error:
         refused = LOGIN_REFUSED.search(str(error)) is not None
         raise ConnectError(detail(error, dsn), login_refused=refused) from None
+
+
+def connect_reader(dsn: str) -> psycopg.Connection[Any]:
+    """A connection as the role a model's SQL runs as, with every transaction read-only. When the
+    server refuses that role, the `ConnectError` ends with the command that makes it."""
+    try:
+        connection = connect(dsn)
+    except ConnectError as error:
+        if not error.login_refused:
+            raise
+        raise ConnectError(f"{error}; {READER_HINT}", login_refused=True) from None
+    connection.read_only = True
+    return connection
 
 
 def detail(error: Exception, dsn: str) -> str:

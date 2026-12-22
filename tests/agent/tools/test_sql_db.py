@@ -24,8 +24,7 @@ pytestmark = pytest.mark.db
 @pytest.fixture
 def connection(seeded: Settings) -> Iterator[psycopg.Connection[Any]]:
     """The reader's connection, as the command opens it: with a timeout, and read-only."""
-    opened = pg.connect(seeded.postgres_reader_dsn)
-    opened.read_only = True
+    opened = pg.connect_reader(seeded.postgres_reader_dsn)
     try:
         yield opened
     finally:
@@ -419,6 +418,29 @@ ERROR = "error"
 RESULT = "result"
 HOSTILE: list[Any] = [
     pytest.param(5, ERROR, "sql must be a text", id="a-number"),
+    pytest.param(
+        "select ('1' || repeat('0', 5000))::jsonb", ERROR,
+        "a value in the result cannot be read; if it is a json number of more than 4,300 digits, "
+        "cast it to text",
+        id="a-json-integer-of-5001-digits",
+    ),
+    # The server answers in LATIN1 from this statement on, and the driver expects UTF-8.
+    pytest.param(
+        "select set_config('client_encoding', 'LATIN1', false), 'é'", ERROR,
+        "a value in the result cannot be read; if it is a json number of more than 4,300 digits, "
+        "cast it to text",
+        id="a-text-in-another-encoding",
+    ),
+    pytest.param(
+        "select ('1' || repeat('0', 5000))::jsonb::text as n", RESULT,
+        '{"columns": ["n"], "rows": [["1' + "0" * 5000 + '"]]}',
+        id="a-json-integer-of-5001-digits-as-text",
+    ),
+    pytest.param(
+        "select ('1' || repeat('0', 400))::jsonb as n", RESULT,
+        '{"columns": ["n"], "rows": [["1' + "0" * 400 + '"]]}',
+        id="a-json-integer-past-the-largest-float",
+    ),
     pytest.param({"a": 1}, ERROR, "sql must be a text", id="a-map"),
     pytest.param("", ERROR, "SyntaxError: syntax error at end of input", id="empty"),
     pytest.param("   \n ", ERROR, "SyntaxError: syntax error at end of input", id="blank"),
@@ -471,13 +493,12 @@ HOSTILE: list[Any] = [
     ),
     pytest.param(
         "select ('" + "[" * 1_200 + "]" * 1_200 + "')::jsonb", RESULT,
-        '{"columns": ["jsonb"], "rows": [["' + "[" * 1_200 + "]" * 1_200 + '"]]}',
+        '{"columns": ["jsonb"], "rows": [[' + "[" * 20 + '"nested too deep"' + "]" * 20 + "]]}",
         id="1200-lists-deep",
     ),
     pytest.param(
         "select ('" + "[" * 5_000 + "]" * 5_000 + "')::jsonb", RESULT,
-        '{"columns": ["jsonb"], "rows": [], '
-        '"note": "cut at 0 rows; the result is larger than 6000 characters"}',
+        '{"columns": ["jsonb"], "rows": [[' + "[" * 20 + '"nested too deep"' + "]" * 20 + "]]}",
         id="5000-lists-deep",
     ),
     pytest.param(
@@ -510,7 +531,19 @@ HOSTILE: list[Any] = [
     ),
     pytest.param(
         "select array[array[1,2],array[3,4]] as a", RESULT,
-        '{"columns": ["a"], "rows": [["[[1, 2], [3, 4]]"]]}', id="an-array",
+        '{"columns": ["a"], "rows": [[[[1, 2], [3, 4]]]]}', id="an-array",
+    ),
+    pytest.param(
+        """select '{"k": 1.5, "on": true, "none": null}'::jsonb as a, '[1, {"b": "x"}]'::json as b""",
+        RESULT,
+        '{"columns": ["a", "b"], '
+        '"rows": [[{"k": 1.5, "on": true, "none": null}, [1, {"b": "x"}]]]}',
+        id="two-json-cells",
+    ),
+    pytest.param(
+        "select array[1.50, 2, 'NaN']::numeric[] as n, array[date '2025-03-18', null] as d", RESULT,
+        '{"columns": ["n", "d"], "rows": [[[1.5, 2, "NaN"], ["2025-03-18", null]]]}',
+        id="an-array-of-numerics-and-one-of-dates",
     ),
 ]
 

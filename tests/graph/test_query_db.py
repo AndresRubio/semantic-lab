@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from datetime import date
@@ -7,6 +9,7 @@ import pytest
 from neo4j.exceptions import Neo4jError
 
 from semantic_lab import bolt
+from semantic_lab.config import Settings
 from semantic_lab.graph import query
 
 pytestmark = pytest.mark.db
@@ -295,3 +298,25 @@ def test_the_refused_commands_are_valid_in_a_write_transaction(driver: neo4j.Dri
     finally:
         _clean_up(driver)
     assert _schema_and_users(driver) == before
+
+
+def test_a_relationship_type_the_graph_does_not_have_prints_nothing(stack: Settings) -> None:
+    # The driver logs each notification of the server, and Python prints a log line no handler
+    # takes on stderr. pytest installs a handler, so the query runs in a process of its own.
+    script = (
+        "import sys\n"
+        "from semantic_lab import bolt\n"
+        "from semantic_lab.graph import query\n"
+        "with bolt.connect(*sys.stdin.read().splitlines()) as driver:\n"
+        "    print(query.read(driver, 'MATCH ()-[:NOWHERE]->() RETURN 1 AS n').rows)\n"
+    )
+
+    ran = subprocess.run(
+        [sys.executable, "-c", script],
+        input="\n".join([stack.neo4j_uri, stack.neo4j_user, stack.neo4j_password]),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert (ran.stdout, ran.stderr, ran.returncode) == ("[]\n", "", 0)

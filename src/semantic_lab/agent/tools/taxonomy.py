@@ -9,9 +9,9 @@ from semantic_lab.agent.tools.base import (
     ToolResult,
     check_names,
     cut_pieces,
-    dumps,
 )
 from semantic_lab.domain.taxonomy import Concept, Taxonomy
+from semantic_lab.domain.text import dumps
 
 SEARCH = ToolSpec(
     name="taxonomy_search",

@@ -46,7 +46,6 @@ from semantic_lab.agent.ollama import chat as ollama_chat
 from semantic_lab.agent.ollama import unload
 from semantic_lab.agent.tools import sql as sql_tools
 from semantic_lab.agent.tools.base import MAX_CHARS, MAX_ROWS, ServiceFailure, ToolError
-from semantic_lab.domain.values import to_json_rows
 from semantic_lab.evals import questions, scorer
 from semantic_lab.evals.questions import Question, QuestionError
 from semantic_lab.seed import load
@@ -178,10 +177,9 @@ def judge(
         # Its rows are not kept: they are a part of the result.
         detail = f"more than {MAX_ROWS} rows or {MAX_CHARS} characters, {len(stored)} stored"
         return "wrong_rows", detail, None
-    rows = to_json_rows(result.rows)
-    if scorer.is_correct(question, stored, rows):
-        return "correct", "", rows
-    return "wrong_rows", f"{len(rows)} rows, {len(stored)} stored", rows
+    if scorer.is_correct(question, stored, result.rows):
+        return "correct", "", result.rows
+    return "wrong_rows", f"{len(result.rows)} rows, {len(stored)} stored", result.rows
 
 
 def chat(
@@ -418,12 +416,17 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
         return 1
     dsn = settings.postgres_reader_dsn
     try:
-        connection = pg.connect(dsn)
+        connection = pg.connect_reader(dsn)
     except pg.ConnectError as error:
         err.write(f"postgres: {error}\n")
         return 1
-    # Every transaction is read-only: the reader refuses a connection that is not.
-    connection.read_only = True
+    try:
+        sql_tools.check_connection(connection)
+    except ServiceFailure as failure:
+        # The setting names a role no query may run as, so every run would be the same error.
+        connection.close()
+        err.write(f"{failure}\n")
+        return 2
     try:
         with (
             connection,

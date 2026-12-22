@@ -3,19 +3,22 @@ from collections.abc import Iterator
 import math
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
+from semantic_lab.agent import answer
 from semantic_lab.agent.model import ToolSpec
 from semantic_lab.agent.tools import base
 from semantic_lab.agent.tools.base import MAX_CHARS, MAX_ROWS, ServiceFailure, ToolError
+from semantic_lab.domain.values import LARGEST_NUMBER
 
 
 def refuse_constant(name: str) -> object:
     raise AssertionError(f"the text holds the constant {name}")
 
 
-def read(text: str) -> dict[str, object]:
+def read(text: str) -> dict[str, Any]:
     """The text as strict JSON, on one line."""
     assert len(text.splitlines()) == 1
     loaded = json.loads(text, parse_constant=refuse_constant)
@@ -63,7 +66,7 @@ def test_201_rows_are_cut_at_200_with_a_note() -> None:
     result = base.table(["n"], [[n] for n in range(MAX_ROWS + 1)])
 
     loaded = read(result.text)
-    assert len(loaded["rows"]) == MAX_ROWS  # type: ignore[arg-type]
+    assert len(loaded["rows"]) == MAX_ROWS
     assert loaded["note"] == "cut at 200 rows; the result has more"
     assert (result.rows, result.cut) == (200, True)
 
@@ -72,7 +75,7 @@ def test_200_rows_with_more_set_carry_the_same_note() -> None:
     result = base.table(["n"], [[n] for n in range(MAX_ROWS)], more=True)
 
     loaded = read(result.text)
-    assert len(loaded["rows"]) == MAX_ROWS  # type: ignore[arg-type]
+    assert len(loaded["rows"]) == MAX_ROWS
     assert loaded["note"] == "cut at 200 rows; the result has more"
     assert (result.rows, result.cut) == (200, True)
 
@@ -88,7 +91,7 @@ def test_rows_that_pass_6000_characters_are_dropped_from_the_end() -> None:
     result = base.table(["c"], [["x" * 200] for _ in range(150)])
 
     loaded = read(result.text)
-    kept = len(loaded["rows"])  # type: ignore[arg-type]
+    kept = len(loaded["rows"])
     assert 0 < kept < 150
     assert len(result.text) <= MAX_CHARS
     assert loaded["note"] == f"cut at {kept} rows; the result is larger than 6000 characters"
@@ -166,7 +169,7 @@ def test_a_cell_nested_too_deep_is_shown_as_a_text_and_raises_nothing() -> None:
 
     loaded = read(base.table(["c"], [[cell]]).text)
 
-    shown = loaded["rows"][0][0]  # type: ignore[index]
+    shown = loaded["rows"][0][0]
     while isinstance(shown, list):
         shown = shown[0]
     assert shown == "nested too deep"
@@ -197,23 +200,34 @@ def test_true_and_false_stay_booleans_beside_numbers() -> None:
 def test_negative_zero_is_written_and_read_back() -> None:
     loaded = read(base.table(["a"], [[-0.0], [Decimal("-0")]]).text)
 
-    assert math.copysign(1.0, loaded["rows"][0][0]) == -1.0  # type: ignore[index]
-    assert loaded["rows"][1] == [0]  # type: ignore[index]
+    assert math.copysign(1.0, loaded["rows"][0][0]) == -1.0
+    assert loaded["rows"][1] == [0]
 
 
-def test_an_int_too_large_for_a_float_is_still_one_line_of_json() -> None:
-    huge = 10**400
-    loaded = read(base.table(["a"], [[huge]]).text)
+@pytest.mark.parametrize("digits", [309, 400, 1500])
+def test_a_whole_number_beyond_the_largest_float_is_the_text_of_its_digits(digits: int) -> None:
+    huge = 10**digits
+    loaded = read(base.table(["a", "b", "c"], [[huge, -huge, Decimal(huge)]]).text)
 
-    assert loaded["rows"] == [[huge]]
+    text = "1" + "0" * digits
+    assert loaded["rows"] == [[text, f"-{text}", text]]
 
 
-def test_an_int_with_more_digits_than_python_prints_is_a_text() -> None:
-    loaded = read(base.table(["a"], [[10**5000]]).text)
+@pytest.mark.parametrize(
+    "number",
+    [int(LARGEST_NUMBER), int(LARGEST_NUMBER) + 1, -int(LARGEST_NUMBER), 10**309, 10**5000],
+    ids=["largest", "one-more", "largest-negative", "310-digits", "5001-digits"],
+)
+def test_a_result_shows_a_number_exactly_when_an_answer_may_hold_it(number: int) -> None:
+    loaded = read(base.table(["a"], [[number]]).text)
 
-    cell = loaded["rows"][0][0]  # type: ignore[index]
-    assert isinstance(cell, str)
-    assert len(cell) < 100
+    is_shown = isinstance(loaded["rows"][0][0], int)
+    try:
+        answer.check({"rows": [[number]], "explanation": "x"}, 1)
+    except ToolError:
+        assert not is_shown
+    else:
+        assert is_shown
 
 
 def test_a_decimal_beyond_the_largest_float_is_a_text() -> None:
@@ -249,7 +263,7 @@ def test_a_lone_surrogate_leaves_a_text_utf8_can_hold() -> None:
 def test_a_value_of_a_type_json_does_not_have_is_shown_as_its_text() -> None:
     loaded = read(base.table(["a"], [[b"ab", {1, 2}, 1 + 2j]]).text)
 
-    assert all(isinstance(cell, str) for cell in loaded["rows"][0])  # type: ignore[index]
+    assert all(isinstance(cell, str) for cell in loaded["rows"][0])
 
 
 def test_a_cell_that_is_a_text_that_looks_like_json_is_not_unpacked() -> None:
@@ -450,8 +464,3 @@ def test_an_error_text_of_500_characters_is_kept_and_a_longer_one_is_cut_at_500(
     assert base.MAX_ERROR_CHARS == 500
     assert base.cut_error("x" * 500) == "x" * 500
     assert base.cut_error("x" * 501) == "x" * 500 + "..."
-
-
-@pytest.mark.parametrize(("text", "holds"), [("a\ud800b", True), ("a\udfffb", True), ("é😀", False)])
-def test_holds_surrogate_finds_half_of_a_pair_and_nothing_else(text: str, holds: bool) -> None:
-    assert base.holds_surrogate(text) is holds

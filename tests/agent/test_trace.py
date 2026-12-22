@@ -126,6 +126,7 @@ def test_the_call_event_has_the_fields_of_the_trace_in_order() -> None:
         rows=None,
         chars=4584,
         cut=False,
+        read_from_text=None,
         seconds=0.1,
         model_seconds=1.2,
         prompt_tokens=587,
@@ -134,7 +135,7 @@ def test_the_call_event_has_the_fields_of_the_trace_in_order() -> None:
 
     assert list(event) == [
         "event", "step", "tool", "arguments", "ok", "error", "rows", "chars", "cut",
-        "seconds", "model_seconds", "prompt_tokens", "output_tokens",
+        "read_from_text", "seconds", "model_seconds", "prompt_tokens", "output_tokens",
     ]
     assert event["event"] == "call"
 

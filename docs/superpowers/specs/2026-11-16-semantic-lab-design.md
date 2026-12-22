@@ -279,6 +279,14 @@ filter has eight operators and always values, since Cube ignores the values give
 members it shows, which sets aside the expectation of unit 5's decision 3 that the agent reads
 `meta.iri`.
 
+Since 2026-12-21 `final_answer` departs from decision 5 of unit 6 under "Left to the builder". It
+reads a text that is a number written out, such as `"96"`, as that number, an int when the text
+has no decimal part and a float when it has one, and it changes the type of no other value. The
+trace counts the values read this way in the field `read_from_text` of that call, so unit 7 can
+report them. The owner decided it because the refusal had turned a right figure of
+`gemma4:latest` into no answer, and two other wordings of the error did not help. No stored
+answer holds such a text, which a guard checks, so the reading cannot make a right answer wrong.
+
 Profiles are named sets of tools: `sql`, `cube`, `graph`, `cube+taxonomy`, `full` (taxonomy,
 Cube and graph) and `full+sql`. One command asks one question:
 `python -m semantic_lab.commands.ask --profile full --model qwen2.5-coder:7b "..."`, and it
@@ -315,7 +323,8 @@ access after a rebuild, and it also reads `pg_authid`, where a spike got the sta
 password hash. By Postgres defaults the role can still connect to the other databases of the
 server, execute the functions granted to `public` and read the catalogs. Outside a read-only
 transaction it can change its own password and create temporary tables, so `sql_query` keeps
-every statement in one.
+every statement in one. Since 2026-12-21 the rebuild also refuses a role that holds a right outside
+the 17 tables.
 
 Neo4j Community has no roles, so there is no read-only database user. `graph_query` has three
 defences. It runs in a read transaction, which refuses writes, and a test proves that a `CREATE`

@@ -717,7 +717,7 @@ What the traces show, read run by run:
   call when told to write the number without quotes. The reviewer tried two other wordings of
   that error from a scratch script that was not kept, one naming the corrected value and one
   handing over the corrected rows, and `gemma4:latest` sent the identical call three times under
-  each.
+  each. The rule changed after these runs, on 2026-12-21: see "After the review of unit 6".
 - `gemma4:latest` on `mixed-revenue-of-recalled-lots` read the two recalled lots from the graph
   and then sent one Cube query with two `equals` filters on the same dimension, one lot each.
   Cube returned no rows and the model answered `[]`. Its first Cube query had named a member of
@@ -732,7 +732,10 @@ What the traces show, read run by run:
   For `path-lots-shipped-with-lot-0417` it answered `[["L-0417"]]`, the lot the question leaves
   out. For `mixed-revenue-of-recalled-lots` it answered one row holding the two column names.
 - The Neo4j driver printed a notification on stderr for the unknown relationship type, outside
-  the run's own lines. It holds no credential.
+  the run's own lines. It holds no credential. Since 2026-12-21 `bolt.connect` tells the server to
+  send no notifications, and
+  `test_a_relationship_type_the_graph_does_not_have_prints_nothing` in
+  `tests/graph/test_query_db.py` holds that such a query prints nothing on stderr.
 
 Three facts of the same day, each from a scratch script that was not kept. The first two were
 measured on the test stack, and the third needs no server:
@@ -745,7 +748,8 @@ measured on the test stack, and the third needs no server:
   true for a missing database as well as for a wrong password. Under SCRAM a role that does not
   exist gets the same `password authentication failed for user` text as a wrong password, and a
   missing database gets `database "..." does not exist`. So `pg.connect` tells a refused login
-  by that text, and the `ask` command adds its hint about the seed command to that one alone.
+  by that text, and `pg.connect_reader`, which the `ask` command and the SQL baseline share, adds the
+  hint about the seed command to that one alone.
   `test_a_reader_the_server_refuses_names_the_seed_command` in `tests/commands/test_ask_db.py`
   holds the wrong password and the missing role.
 - A password with an `@` that the DSN does not escape ends at that `@`, and the driver takes
@@ -756,6 +760,122 @@ Not run again here: the figures of the reply-form table of the spike (the form o
 two sizes of `qwen2.5-coder` and `gemma4:latest`, 8 cases each). Their scratch loop was not
 kept, so the table is not repeated in this file. Unit 7's runner is what will give counts by
 profile and model, and its figures will replace the sixteen runs above.
+
+### After the review of unit 6
+
+Measured on 2026-12-21 on the test stack, with Ollama 0.40.25. The probes ran from scratch
+scripts that were not kept, so each entry says which test holds it.
+
+- `final_answer` now reads a number written as text as the number. The command of the table above
+  ran once more for `gemma4:latest` and `hierarchy-kg-fruity-2025` under `cube+taxonomy`, with a
+  seeded Postgres. The model sent `[["168996"]]` again, and the run ended `answered` in 4 steps
+  and 15.0 s with `[[168996]]`, which `scorer.is_correct` takes for the stored answer. The `call`
+  line of the `final_answer` holds `"read_from_text": 1`. One run is no new count for the table.
+  `test_a_number_the_model_wrote_as_text_ends_the_run_answered_and_the_event_counts_it` in
+  `tests/agent/test_loop.py` holds the rule with a scripted model.
+- `alter role ... reset all` leaves the settings a role has `in database`, and the rebuild runs
+  the `in database` form for the current database too. An owner with `createrole` that made the
+  role may run both, and both leave a setting only a superuser may set, `log_statement` for one
+  (measured on 2026-12-22 by a scratch script that is not kept).
+  `test_a_rebuild_takes_the_extra_rights_and_settings_off_an_existing_role` and
+  `test_an_owner_that_is_no_superuser_rebuilds_again_and_again` in `tests/seed/test_load_db.py`
+  hold what the two forms take.
+- Neo4j goes on serving a connection that logged in before the user's password changed, and even
+  after the user was dropped. A new connection with the old password gets an `AuthError` with
+  the code `Neo.ClientError.Security.Unauthorized`, and one whose password must be changed first
+  gets a plain `ClientError` with `Neo.ClientError.Security.CredentialsExpired`. The tool ends the
+  run as a service failure for both. `test_a_password_changed_during_a_run_is_a_service_failure`
+  in `tests/agent/tools/test_graph_db.py` holds the first.
+- With the container stopped under a running query, the driver raised `ServiceUnavailable` for
+  that query and for each one after it, and no `DatabaseError`.
+- Neo4j 2026.10.2 files ordinary mistakes of a query under `DatabaseError`, with the code
+  `Neo.DatabaseError.Statement.ExecutionFailed` (measured on 2026-12-22): a `shortestPath` or an
+  `allShortestPaths` from a node to itself, and `date.truncate` or `datetime.truncate` with a unit
+  they do not have. So a code that starts `Neo.DatabaseError.Statement.` goes back to the model as
+  the query's error, and every other `DatabaseError` ends the run. `tests/graph/test_query.py`
+  holds offline how the codes are sorted, and
+  `test_a_query_neo4j_files_under_its_database_errors_is_the_querys_fault_and_the_next_one_runs`
+  in `tests/agent/tools/test_graph_db.py` runs two of the mistakes.
+- Neo4j files a query that collects too much under `TransientError`, the errors it asks a client
+  to retry: `Neo.TransientError.General.MemoryPoolOutOfMemoryError` for a `collect` over the pairs
+  of the orders, and `Neo.TransientError.General.OutOfMemoryError` for
+  `RETURN range(1, 2000000000)`. The server ran the next query each time, so the two codes go back
+  to the model as the query's error and every other `TransientError` ends the run.
+  `test_a_query_that_takes_too_much_memory_is_a_tool_error_and_the_next_one_runs` holds the first.
+- `USE nothere` gets `Neo.ClientError.Database.DatabaseNotFound`, which stays the query's error,
+  because the query chose the name.
+- A Cypher expression that nests deep can get no answer. The server's parser overflows its stack,
+  and Neo4j then fails to send the error: `debug.log` says `Unable to send error back to the client`
+  and `payload cannot be null`. The driver waits 120 s for the reply and raises
+  `ServiceUnavailable`, past the 30 s of the read's timeout, so the run ends as a service failure.
+  A limit on the length of the text does not bound it. 1,000 nested parentheses or lists, 2,013
+  characters, got no answer, and neither did 1,400 `NOT` in a row or 5,000 parentheses, while 850
+  conditions joined by `OR`, 8,537 characters, ran in 0.7 s. The depth at which it happens moves:
+  3,000 additions had no answer in one session and ran in 1.0 s in another, and the 1,000
+  parentheses ran in 0.1 s after the server was restarted. A regular expression on a long text
+  does the same: a `reduce(...)` that builds 20,000 characters, matched with `=~ '(a|b)*'`, got
+  `ServiceUnavailable` after 120.0 s in the review of the branch, twice and with two patterns, and
+  after 120.3 s in one more run on 2026-12-22, after which the next query ran. Those runs came
+  from scratch scripts that are not kept. The driver, version 6.4.1, has no option
+  for a read timeout. It takes the 120 s from the server, and with
+  `server.bolt.connection_keep_alive` at 15 s on the test stack the wait was 30 s, while a query
+  that ran for 75 s still ended at its own timeout. `compose.yaml` does not set it. No test holds
+  any of this.
+- A lost connection made the driver log a line of its own on stderr. `bolt.py` gives the driver's
+  logger a handler that drops it, and
+  `test_a_neo4j_connection_lost_during_the_run_prints_the_commands_own_line_and_no_other` in
+  `tests/commands/test_questions_db.py` holds that the command prints its one line alone.
+- `toString()` takes a datetime, a duration, a point and a vector, which the driver gives as a
+  `neo4j.vector.Vector`, and `type(r)`, `length(p)`, `nodes(p)` and `relationships(p)` give what a
+  refused relationship or path holds.
+  `test_a_refused_value_comes_back_when_the_query_does_what_the_refusal_says` in
+  `tests/agent/tools/test_graph_db.py` runs what each refusal suggests.
+- Cube answers HTTP 400 for every failure of its database that was tried, and the text depends on
+  whether Cube had reached the database since it started. With Cube's connections ended and then
+  the owner's password changed, the role set to `nologin` or the database renamed, a Cube that
+  had answered before gave `Error: ResourceRequest timed out (postgres#default)` after 20 s. A Cube
+  restarted in the same three states gave, within 1 s,
+  `Error: Unable to connect to the database (postgres#default): ` and then
+  `password authentication failed for user "lab"`, `role "lab" is not permitted to log in` or
+  `database "lab" does not exist`. With Postgres stopped it ended in `getaddrinfo ENOTFOUND postgres`.
+  `/meta` still answered in the states where it was asked. A connection ended under a running query
+  gave `Error: terminating connection due to administrator command`, and a Postgres killed under
+  one gave `Error: Connection terminated unexpectedly`. `SERVICE_PREFIXES` in
+  `semantic/client.py` holds the start of these four texts, and the same test in
+  `tests/semantic/test_client.py` holds each. The database tests make no Cube fail.
+- `sql_query` shows a `json`, `jsonb` or array cell as the JSON it is, down to 20 levels, where it
+  showed Python's text of it before (`{'k': 1.5}`). `[1.50, 2, NaN]` as `numeric[]` comes out as
+  `[1.5, 2, "NaN"]`, and a `jsonb` value 1,200 or 5,000 lists deep as 20 lists around
+  `"nested too deep"`. The cases of `tests/agent/tools/test_sql_db.py` hold these. A `jsonb` integer of
+  more than 4,300 digits raises `ValueError` in the driver, and the tool tells the model to cast it to
+  text. The same integer written in a Cypher is the server's `integer is too large`.
+- A query cancelled by the timeout and one cancelled by `pg_cancel_backend` have the same SQLSTATE,
+  so the tool tells them apart by its own clock. The timeout it sets is rounded up to the
+  millisecond, so the server never cancels a query inside the budget.
+- `pg_shdepend` had a row for a role after each of eleven rights was given to it: on a table, a
+  column, a sequence, a schema, a catalogue table, a function of the server, two databases, a
+  server setting and the default privileges, and for a table it owned. It had none for a grant to
+  `public`, and the drop of the 17 tables takes theirs.
+  `test_a_role_that_holds_a_right_outside_the_17_tables_is_refused_and_nothing_changes` and
+  `test_a_right_that_everyone_holds_is_no_right_of_the_role` in `tests/seed/test_load_db.py` hold it.
+- A `create role` or an `alter role` that failed on a lock put its whole statement in the server's
+  log, the `SCRAM-SHA-256$` verifier included. With `log_min_error_statement` at `panic` for that one
+  statement the log holds the error and no statement, which
+  `test_a_role_statement_that_fails_leaves_no_verifier_in_the_servers_log` checks by reading the
+  container's log. The setting does not reach `log_statement`, which logs a statement before it
+  runs and is off by default.
+- An owner that is no superuser, with `createrole` and a database of its own, rebuilt it once and
+  failed the second time with `permission denied to alter role`: Postgres 17 lets such an owner name
+  only the attributes it holds itself in `alter role`, even to take one away, and the statement named
+  all five. In `create role` it may name each one that is off. The rebuild now names only the
+  attributes the reader has, and `test_an_owner_that_is_no_superuser_rebuilds_again_and_again` in
+  `tests/seed/test_load_db.py` holds a second rebuild. A reader given `createdb`, `replication` or
+  `bypassrls` by a superuser is refused, and
+  `test_a_reader_with_a_right_the_owner_cannot_take_away_is_refused_and_left_as_it_was` holds that.
+- When an `alter role` with the verifier fails for an owner that may not set
+  `log_min_error_statement`, the log holds the verifier. With `grant set on parameter
+  log_min_error_statement` to that owner, the same failure left none in the log. No test holds
+  either.
 
 ### Facts from the spike of 2026-12-18
 
@@ -829,7 +949,7 @@ Cube:
   the tool ended after 42.2 s with the `ServiceFailure`
   `cube: load: HTTP 400: Error: ResourceRequest timed out (postgres#default)`, which ends a run
   as `service_error`. That probe ran from a scratch script that was not kept.
-  `test_a_timeout_of_cubes_pool_with_http_400_is_a_service_error_and_no_refused_query` in
+  `test_a_database_that_fails_behind_cube_with_http_400_is_a_service_error_and_no_refused_query` in
   `tests/semantic/test_client.py` and
   `test_a_store_behind_cube_that_does_not_answer_is_a_service_failure` in
   `tests/agent/tools/test_cube.py` hold it offline.

@@ -1,5 +1,6 @@
 import inspect
 import json
+import sys
 import time
 from datetime import date, timedelta
 from decimal import Decimal
@@ -10,8 +11,21 @@ import pytest
 from psycopg import errors
 
 from semantic_lab.agent.tools import sql as sql_tools
-from semantic_lab.agent.tools.base import MAX_CHARS, MAX_ROWS, ServiceFailure, Tool, ToolError
+from semantic_lab.agent.tools.base import (
+    MAX_CHARS,
+    MAX_DEPTH,
+    MAX_ROWS,
+    ServiceFailure,
+    Tool,
+    ToolError,
+)
 from semantic_lab.agent.tools.sql import BUDGET_SECONDS, QUERY, SCHEMA, Rows, read
+
+
+UNREADABLE = (
+    "a value in the result cannot be read; if it is a json number of more than 4,300 digits, "
+    "cast it to text"
+)
 
 
 class Clock:
@@ -151,7 +165,7 @@ class FakeConnection:
 
 def run(connection: FakeConnection, statement: str = "select 1", **keywords: Any) -> Rows:
     keywords.setdefault("clock", connection.clock)
-    return read(connection, statement, **keywords)  # type: ignore[arg-type]
+    return read(connection, statement, **keywords)  # type: ignore[arg-type]  # the fake has the parts read uses
 
 
 def refusal_of(connection: FakeConnection, statement: str = "select 1", **keywords: Any) -> str:
@@ -265,23 +279,44 @@ def test_the_message_names_the_default_budget_as_30() -> None:
     assert refusal_of(connection) == "the query ran past 30 s"
 
 
-def test_a_query_the_server_cancels_is_a_tool_error_with_the_budget() -> None:
-    connection = FakeConnection(endless=True)
-    connection.fetch_error = errors.QueryCanceled(
-        "canceling statement due to statement timeout"
-    )
+@pytest.mark.parametrize(
+    "message",
+    [
+        "canceling statement due to statement timeout",
+        "cancelando la sentencia debido a que se agotó el tiempo de espera de sentencias",
+    ],
+)
+def test_a_query_cancelled_once_the_budget_is_spent_is_a_tool_error_with_the_budget(
+    message: str,
+) -> None:
+    connection = FakeConnection(endless=True, step=2.0)
+    connection.fetch_error = errors.QueryCanceled(message)
 
     assert refusal_of(connection, budget=2.0) == "the query ran past 2 s"
     assert connection.events[-1] == "rollback"
 
 
-def test_a_query_that_cancels_itself_is_no_budget_that_ran_out() -> None:
-    connection = FakeConnection(endless=True)
-    connection.fetch_error = errors.QueryCanceled("canceling statement due to user request")
+@pytest.mark.parametrize(
+    "message",
+    [
+        "canceling statement due to user request",
+        "cancelando la sentencia debido a una petición del usuario",
+    ],
+)
+def test_a_query_cancelled_inside_the_budget_is_no_budget_that_ran_out(message: str) -> None:
+    connection = FakeConnection(endless=True, step=0.5)
+    connection.fetch_error = errors.QueryCanceled(message)
 
-    assert refusal_of(connection, budget=2.0) == (
-        "QueryCanceled: canceling statement due to user request"
-    )
+    assert refusal_of(connection, budget=2.0) == f"QueryCanceled: {message}"
+
+
+def test_the_timeout_is_never_shorter_than_what_is_left_of_the_budget() -> None:
+    # One that ended before the budget did would read as a query that somebody else cancelled.
+    connection = FakeConnection([(1,)], step=0.0004)
+
+    run(connection, budget=2.0)
+
+    assert connection.timeouts == [2000, 2000, 2000]
 
 
 def test_a_201st_row_stops_the_reading_and_is_not_kept() -> None:
@@ -334,7 +369,6 @@ def test_a_value_no_json_holds_becomes_a_text() -> None:
         date(2025, 3, 18),
         None,
         True,
-        [1, 2],
         b"\x00\xff",
     )
     connection = FakeConnection([values], columns=tuple(f"c{n}" for n in range(len(values))))
@@ -347,13 +381,44 @@ def test_a_value_no_json_holds_becomes_a_text() -> None:
         "inf",
         "nan",
         "1 day, 0:00:00",
-        Decimal("1.50"),
-        date(2025, 3, 18),
+        1.5,
+        "2025-03-18",
         None,
         True,
-        "[1, 2]",
         "b'\\x00\\xff'",
     ]
+
+
+def test_a_json_cell_and_an_array_keep_their_structure_with_each_value_as_a_plain_cell() -> None:
+    values: tuple[object, ...] = (
+        {"k": 1.5, "on": True, "none": None, "list": [1, {"far": float("inf")}]},
+        [Decimal("1.50"), Decimal("2"), Decimal("NaN"), date(2025, 3, 18), timedelta(days=1)],
+        [[1, 2], [3, 4]],
+        [],
+        {},
+    )
+    connection = FakeConnection([values], columns=("a", "b", "c", "d", "e"))
+
+    assert run(connection).rows == [
+        [
+            {"k": 1.5, "on": True, "none": None, "list": [1, {"far": "inf"}]},
+            [1.5, 2, "NaN", "2025-03-18", "1 day, 0:00:00"],
+            [[1, 2], [3, 4]],
+            [],
+            {},
+        ]
+    ]
+
+
+def test_a_json_cell_nested_past_the_recursion_limit_is_cut_at_the_depth_a_tool_shows() -> None:
+    deep: list[object] = []
+    for _ in range(sys.getrecursionlimit() * 3):
+        deep = [deep]
+    connection = FakeConnection([(deep,)])
+
+    cell = run(connection).rows[0][0]
+
+    assert json.dumps(cell) == "[" * MAX_DEPTH + '"nested too deep"' + "]" * MAX_DEPTH
 
 
 def test_a_server_error_is_a_tool_error_of_its_class_and_first_line() -> None:
@@ -386,6 +451,43 @@ def test_a_value_psycopg_cannot_read_is_a_tool_error() -> None:
     connection.fetch_error = errors.DataError("date too large (after year 10K): 'infinity'")
 
     assert refusal_of(connection) == "DataError: date too large (after year 10K): 'infinity'"
+
+
+def test_a_number_with_more_digits_than_python_reads_is_a_tool_error() -> None:
+    connection = FakeConnection()
+    with pytest.raises(ValueError) as unread:
+        json.loads("1" + "0" * 5000)
+    connection.fetch_error = unread.value
+
+    assert refusal_of(connection) == UNREADABLE
+    assert connection.events[-1] == "rollback"
+
+
+def test_a_text_the_driver_cannot_decode_is_a_tool_error() -> None:
+    connection = FakeConnection()
+    connection.fetch_error = UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "unexpected end of data")
+
+    assert refusal_of(connection) == UNREADABLE
+
+
+@pytest.mark.parametrize("kind", [ValueError, RecursionError])
+@pytest.mark.parametrize("name", ["shown", "dumps"])
+def test_a_fault_of_the_tools_own_code_on_a_row_gets_out_as_it_is(
+    name: str, kind: type[Exception], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bug = kind("a bug")
+
+    def broken(value: object) -> object:
+        raise bug
+
+    monkeypatch.setattr(sql_tools, name, broken)
+    connection = FakeConnection([(1,)])
+
+    with pytest.raises(kind) as caught:
+        run(connection)
+
+    assert caught.value is bug
+    assert connection.events[-1] == "rollback"
 
 
 def test_a_value_nested_too_deep_is_a_tool_error() -> None:
@@ -445,7 +547,7 @@ class FakeRead:
 
 def query_tool(fake: FakeRead, monkeypatch: pytest.MonkeyPatch) -> Tool:
     monkeypatch.setattr(sql_tools, "read", fake)
-    return sql_tools.tools(object(), "create table t (n integer);")[1]  # type: ignore[arg-type]
+    return sql_tools.tools(object(), "create table t (n integer);")[1]  # type: ignore[arg-type]  # read is faked, so no connection is used
 
 
 def test_the_two_specs_are_the_ones_of_the_design() -> None:
@@ -464,7 +566,7 @@ def test_the_two_specs_are_the_ones_of_the_design() -> None:
 
 
 def test_sql_schema_returns_the_text_it_was_given_with_no_rows() -> None:
-    tool = sql_tools.tools(object(), "create table t (n integer);")[0]  # type: ignore[arg-type]
+    tool = sql_tools.tools(object(), "create table t (n integer);")[0]  # type: ignore[arg-type]  # sql_schema runs no query, so no connection is used
 
     result = tool.run({})
 
@@ -474,7 +576,7 @@ def test_sql_schema_returns_the_text_it_was_given_with_no_rows() -> None:
 
 
 def test_sql_schema_takes_no_argument() -> None:
-    tool = sql_tools.tools(object(), "x")[0]  # type: ignore[arg-type]
+    tool = sql_tools.tools(object(), "x")[0]  # type: ignore[arg-type]  # sql_schema runs no query, so no connection is used
 
     with pytest.raises(ToolError, match="sql_schema has no argument sql; it takes no arguments"):
         tool.run({"sql": "select 1"})

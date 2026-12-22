@@ -1,9 +1,15 @@
 import io
 import json
 import shutil
+import socket
+import subprocess
+import sys
+import threading
+from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import psycopg
 import pytest
@@ -282,6 +288,25 @@ def test_a_cypher_with_other_columns_is_that_questions_error_and_the_next_one_st
     assert lines[1] == "ok fine"
 
 
+def test_a_cypher_neo4j_files_under_its_database_errors_is_that_questions_error(
+    projected: Settings, tmp_path: Path
+) -> None:
+    directory = questions_dir(
+        tmp_path,
+        one_question("quarters", "select 1 as n", "RETURN date.truncate('quarters', date()) AS n")
+        + "\n"
+        + one_question("fine", "select 2 as n", "RETURN 2 AS n"),
+        {"quarters": '{"rows": [[1]]}', "fine": '{"rows": [[2]]}'},
+    )
+
+    code, lines, err = run_dev(directory)
+
+    assert (code, err) == (1, "")
+    assert len(lines) == 2
+    assert lines[0].startswith("ERROR quarters  cypher: DatabaseError: ")
+    assert lines[1] == "ok fine"
+
+
 def test_a_cypher_cannot_write(projected: Settings, tmp_path: Path) -> None:
     directory = questions_dir(
         tmp_path,
@@ -372,3 +397,60 @@ def test_the_fruity_question_counts_each_line_once(seeded: Settings) -> None:
     assert len(stored) == 1
     assert Decimal(str(stored[0][0])) == direct.quantize(Decimal("0.001"))
     assert fanned > direct
+
+
+@pytest.fixture
+def address_that_drops_a_match(projected: Settings) -> Iterator[str]:
+    """The URI of a port that passes everything on to Neo4j and closes both ends of a connection
+    when a MATCH comes through, as a server that dies under a query does."""
+    target = urlsplit(projected.neo4j_uri)
+    assert target.hostname is not None and target.port is not None
+    address = (target.hostname, target.port)
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def pass_on(source: socket.socket, sink: socket.socket) -> None:
+        try:
+            while (data := source.recv(65536)) and b"MATCH" not in data:
+                sink.sendall(data)
+        except OSError:  # the other direction closed both ends
+            pass
+        for end in (source, sink):
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def serve() -> None:
+        while True:
+            try:
+                client, _ = listener.accept()
+            except OSError:  # the test is over
+                return
+            server = socket.create_connection(address)
+            for ends in ((client, server), (server, client)):
+                threading.Thread(target=pass_on, args=ends, daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        yield f"bolt://127.0.0.1:{listener.getsockname()[1]}"
+    finally:
+        listener.close()
+
+
+def test_a_neo4j_connection_lost_during_the_run_prints_the_commands_own_line_and_no_other(
+    address_that_drops_a_match: str,
+) -> None:
+    # The driver logs a lost connection, and Python prints a log line no handler takes on stderr.
+    # pytest installs a handler, so the command runs in a process of its own.
+    ran = subprocess.run(
+        [sys.executable, "-m", "semantic_lab.commands.questions"],
+        cwd=ROOT,
+        env={**envfile.read(STACK_ENV), "SEMANTIC_LAB_NEO4J_URI": address_that_drops_a_match},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert ran.returncode == 1
+    assert len(ran.stderr.splitlines()) == 1, ran.stderr
+    assert ran.stderr.startswith("neo4j: ServiceUnavailable: ")

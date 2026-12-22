@@ -12,7 +12,7 @@ from typing import Any, TextIO
 import httpx
 import neo4j
 import psycopg
-from neo4j.exceptions import DriverError
+from neo4j.exceptions import DriverError, Neo4jError
 
 from semantic_lab import bolt, config, pg, redaction
 from semantic_lab.domain.values import to_json_rows
@@ -87,7 +87,7 @@ def _cypher_problem(
     driver: neo4j.Driver, question: Question, cypher: str, expected: list[list[object]]
 ) -> str | None:
     """The question's line when its Cypher does not give the stored answer, else None. A
-    driver error is no question's fault, so it goes up to the caller."""
+    failure of Neo4j is no question's fault, so it goes up to the caller."""
     try:
         result = query.read(driver, cypher)
         rows = to_json_rows(reference.arrange(question, result.columns, result.rows))
@@ -185,8 +185,8 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
         # The connection itself failed in the middle of the run, not one question's query.
         err.write(f"postgres: {pg.detail(error, dsn)}\n")
         return 1
-    except DriverError as error:
-        # The driver lost the server in the middle of the run, not one question's query.
+    except (DriverError, Neo4jError) as error:
+        # Neo4j failed in the middle of the run, not one question's query.
         err.write(f"neo4j: {bolt.detail(error, password)}\n")
         return 1
     except client.ServiceError as error:

@@ -5,7 +5,7 @@ from collections.abc import Iterable
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
-HIDDEN = "***"
+from semantic_lab.domain.text import HIDDEN
 
 
 def detail(error: Exception, secrets: Iterable[str] = ()) -> str:

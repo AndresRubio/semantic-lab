@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import neo4j
 import pytest
 
 from semantic_lab import bolt, config, pg
@@ -401,6 +402,46 @@ def test_a_reader_the_server_refuses_names_the_seed_command(
         "postgres: OperationalError: password authentication failed; "
         "the seed command makes the reader role\n"
     )
+
+
+class _AsSuperuser:
+    """A connection the server gave to a superuser, as `check_connection` reads it."""
+
+    autocommit = False
+    closed = False
+    broken = False
+    read_only: bool | None = None
+
+    def __init__(self) -> None:
+        self.info = self
+
+    def parameter_status(self, name: str) -> str | None:
+        return "on" if name == "is_superuser" else None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("profile", ["sql", "full+sql"])
+def test_a_reader_that_is_a_superuser_exits_2_before_the_model_is_asked(
+    monkeypatch: pytest.MonkeyPatch, wiring: Wiring, tmp_path: Path, profile: str
+) -> None:
+    opened = _AsSuperuser()
+    monkeypatch.setattr(pg, "connect", lambda dsn: opened)
+    monkeypatch.setattr(
+        bolt, "connect", lambda *args: neo4j.GraphDatabase.driver("bolt://127.0.0.1:1")
+    )
+    trace = tmp_path / "t.jsonl"
+
+    code, lines, err = run(
+        "--profile", profile, "--ontology-dir", str(ROOT / "ontology"), "--trace", str(trace),
+        QUESTION,
+    )
+
+    assert (code, lines, err) == (2, [], "postgres: the connection's role is a superuser\n")
+    assert wiring.models == []
+    assert opened.closed
+    assert not trace.exists()
 
 
 def test_a_reader_password_with_an_unescaped_at_sign_leaves_no_part_of_it_in_the_line(

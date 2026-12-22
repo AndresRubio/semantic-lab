@@ -133,6 +133,7 @@ def test_the_call_events_hold_every_field_of_the_trace() -> None:
         "rows": None,
         "chars": len("views..."),
         "cut": False,
+        "read_from_text": None,
         "seconds": 1.0,
         "model_seconds": 0.5,
         "prompt_tokens": 100,
@@ -152,11 +153,39 @@ def test_the_call_events_hold_every_field_of_the_trace() -> None:
         "rows": 1,
         "chars": 0,
         "cut": False,
+        "read_from_text": 0,
         "seconds": 0.0,
         "model_seconds": 0.5,
         "prompt_tokens": 100,
         "output_tokens": 10,
     }
+
+
+def test_a_number_the_model_wrote_as_text_ends_the_run_answered_and_the_event_counts_it() -> None:
+    sent = [["168996"]]
+
+    outcome, events, _ = go([call("final_answer", rows=sent, explanation="Kilograms.")])
+
+    assert (outcome.outcome, outcome.rows, outcome.steps) == ("answered", [[168996]], 1)
+    assert events[1]["read_from_text"] == 1
+    assert events[1]["arguments"] == {"rows": sent, "explanation": "Kilograms."}
+    assert events[-1]["rows"] == [[168996]]
+
+
+def test_a_number_text_with_a_control_character_around_it_does_not_end_the_run_in_an_exception() -> None:
+    sent = [["\x1c96"]]
+
+    outcome, _, _ = go([call("final_answer", rows=sent, explanation="Kilograms.")])
+
+    assert (outcome.outcome, outcome.rows) == ("answered", [[96]])
+
+
+def test_a_refused_answer_counts_no_number_read_from_text() -> None:
+    bad = call("final_answer", rows=[["1"], ["2", "3"]], explanation="x")
+
+    _, events, _ = go([bad, FINAL])
+
+    assert (events[1]["ok"], events[1]["read_from_text"]) == (False, None)
 
 
 def test_the_second_request_holds_one_turn_with_the_first_result() -> None:
@@ -867,6 +896,18 @@ def test_a_secret_in_the_question_the_detail_and_the_answer_is_blanked_everywher
     assert "hunter2" not in json.dumps(events)
     assert "hunter2" not in repr(model.seen)
     assert events[0]["question"] == "What is ***?"
+
+
+def test_a_secret_of_digits_in_the_answer_is_blanked_before_it_is_read_as_a_number() -> None:
+    secret = "12345678"
+    reply = call("final_answer", rows=[[secret, f" {secret} "]], explanation=f"{secret} rows")
+
+    outcome, events, _ = go([reply], Fake("cube_meta"), secrets=[secret])
+
+    assert outcome.rows == [["***", " *** "]]
+    assert events[-1]["rows"] == outcome.rows
+    assert events[1]["read_from_text"] == 0
+    assert secret not in json.dumps(events)
 
 
 def test_a_secret_in_the_detail_of_a_failure_is_blanked_in_the_run() -> None:

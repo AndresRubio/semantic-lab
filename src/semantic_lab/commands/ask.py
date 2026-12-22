@@ -17,10 +17,12 @@ from semantic_lab import bolt, config, pg, redaction
 from semantic_lab.agent import answer, loop, ollama, profiles, trace
 from semantic_lab.agent.ollama import Ollama
 from semantic_lab.agent.profiles import PROFILES, Stores
-from semantic_lab.agent.tools.base import UNSAFE, WHITESPACE, ServiceFailure, dumps, one_line
+from semantic_lab.agent.tools import sql as sql_tools
+from semantic_lab.agent.tools.base import ServiceFailure, one_line
 from semantic_lab.agent.trace import Event
 from semantic_lab.domain.errors import MappingError, OntologyError, TaxonomyError
 from semantic_lab.domain.graph import graph_schema
+from semantic_lab.domain.text import dumps, escaped, line_of
 from semantic_lab.rdf.mapping import load_mapping
 from semantic_lab.rdf.ontology import ontology_graph, ontology_of
 from semantic_lab.rdf.taxonomy import load_taxonomy
@@ -30,14 +32,18 @@ from semantic_lab.semantic.client import Cube
 
 TRACES = Path("traces")
 ARGUMENT_CHARS = 200
-READER_HINT = "the seed command makes the reader role"
 # The run blanks each secret wherever it appears, so a short one such as `sql` would blank the
 # word in the prompt, the profile's name and the cells of an answer.
 MIN_SECRET_CHARS = 8
 
 
 class _Refused(Exception):
-    """A store or a file the profile needs that cannot be used, as the one line to print."""
+    """A store or a file the profile needs that cannot be used, as the one line to print. `code`
+    is what the command exits with: 2 when a setting is what is wrong."""
+
+    def __init__(self, line: str, code: int = 1) -> None:
+        super().__init__(line)
+        self.code = code
 
 
 def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) -> int:
@@ -67,7 +73,7 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
                 tools = profiles.build(args.profile, stores)
             except _Refused as refused:
                 err.write(f"{_printable(redaction.blanked(str(refused), hidden))}\n")
-                return 1
+                return refused.code
             except ServiceFailure as failure:
                 err.write(f"{_printable(redaction.blanked(str(failure), hidden))}\n")
                 return 1
@@ -173,17 +179,17 @@ def _open(profile: str, directory: Path, settings: config.Settings, stack: ExitS
         try:
             taxonomy = load_taxonomy(directory / "taxonomy")
         except TaxonomyError as error:
-            raise _Refused(f"taxonomy: {_flat(error)}") from None
+            raise _Refused(f"taxonomy: {line_of(error)}") from None
     schema = None
     if "graph" in groups:
         try:
             ontology = ontology_of(ontology_graph(directory / "ontology.ttl"))
         except OntologyError as error:
-            raise _Refused(f"ontology: {_flat(error)}") from None
+            raise _Refused(f"ontology: {line_of(error)}") from None
         try:
             schema = graph_schema(load_mapping(directory / "mapping.yaml"), ontology)
         except MappingError as error:
-            raise _Refused(f"mapping: {_flat(error)}") from None
+            raise _Refused(f"mapping: {line_of(error)}") from None
     cube = None
     if "cube" in groups:
         http = stack.enter_context(httpx.Client(timeout=client.HTTP_TIMEOUT_SECONDS))
@@ -199,13 +205,14 @@ def _open(profile: str, directory: Path, settings: config.Settings, stack: ExitS
     tables = None
     if "sql" in groups:
         try:
-            connection = pg.connect(settings.postgres_reader_dsn)
+            connection = pg.connect_reader(settings.postgres_reader_dsn)
         except pg.ConnectError as error:
-            hint = f"; {READER_HINT}" if error.login_refused else ""
-            raise _Refused(f"postgres: {error}{hint}") from None
+            raise _Refused(f"postgres: {error}") from None
         stack.callback(connection.close)
-        # Every transaction is read-only, so the reader cannot write what its grants allow.
-        connection.read_only = True
+        try:
+            sql_tools.check_connection(connection)
+        except ServiceFailure as failure:  # no query may run as the role the setting names
+            raise _Refused(str(failure), code=2) from None
         tables = load.tables_sql()
     return Stores(
         taxonomy=taxonomy,
@@ -247,12 +254,7 @@ def _seconds(value: object) -> str:
 def _printable(text: str) -> str:
     """The text on one line that any stream can print: runs of whitespace become one space, and
     a character UTF-8 cannot hold is written as its escape."""
-    flat = WHITESPACE.sub(" ", text).strip()
-    return UNSAFE.sub(lambda found: f"\\u{ord(found.group()):04x}", flat)
-
-
-def _flat(error: Exception) -> str:
-    return " ".join(str(error).split())
+    return escaped(line_of(text))
 
 
 def _positive(value: str) -> int:

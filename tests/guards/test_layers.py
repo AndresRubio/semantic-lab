@@ -14,14 +14,26 @@ ALLOWED: dict[str, set[str]] = {
 }
 
 
-def imported_modules(path: Path) -> list[str]:
+def source_module(node: ast.ImportFrom, path: Path, root: Path) -> str:
+    """The absolute name of the module `node` imports from. `root` is the folder of the
+    `semantic_lab` package, and each dot of a relative import after the first goes one package
+    up from the one `path` is in."""
+    if node.level == 0:
+        return node.module or ""
+    package = ("semantic_lab", *path.relative_to(root).parent.parts)
+    kept = package[: len(package) - (node.level - 1)]
+    return ".".join([*kept, *([node.module] if node.module else [])])
+
+
+def imported_modules(path: Path, root: Path = SRC) -> list[str]:
     names: list[str] = []
     for node in ast.walk(ast.parse(path.read_text())):
         if isinstance(node, ast.Import):
             names += [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            names.append(node.module)
-            if node.module == "semantic_lab":
+        elif isinstance(node, ast.ImportFrom):
+            module = source_module(node, path, root)
+            names.append(module)
+            if module == "semantic_lab":
                 names += [f"semantic_lab.{alias.name}" for alias in node.names]
     return names
 
@@ -30,8 +42,8 @@ def top_level_modules() -> list[Path]:
     return sorted(path for path in SRC.glob("*.py") if path.name != "__init__.py")
 
 
-def package_of(path: Path) -> str | None:
-    parts = path.relative_to(SRC).parts
+def package_of(path: Path, root: Path = SRC) -> str | None:
+    parts = path.relative_to(root).parts
     return parts[0] if len(parts) > 1 else None
 
 
@@ -42,13 +54,14 @@ def ours(module: str) -> str | None:
     return parts[1]
 
 
-def test_each_layer_imports_only_what_the_table_allows() -> None:
+def layer_problems(root: Path) -> list[str]:
+    """Each import of a layer package under `root` that `ALLOWED` does not give it."""
     problems = []
-    for path in sorted(SRC.rglob("*.py")):
-        package = package_of(path)
+    for path in sorted(root.rglob("*.py")):
+        package = package_of(path, root)
         if package is None:
             continue
-        for module in imported_modules(path):
+        for module in imported_modules(path, root):
             target = ours(module)
             if target is None or target == package:
                 continue
@@ -56,7 +69,31 @@ def test_each_layer_imports_only_what_the_table_allows() -> None:
                 problems.append(f"{path.name} imports commands")
             elif package in ALLOWED and target not in ALLOWED[package]:
                 problems.append(f"{path.name} ({package}) imports {target}")
-    assert problems == []
+    return problems
+
+
+def test_each_layer_imports_only_what_the_table_allows() -> None:
+    assert layer_problems(SRC) == []
+
+
+def test_the_layer_guard_sees_through_a_relative_import(tmp_path: Path) -> None:
+    (tmp_path / "agent" / "tools").mkdir(parents=True)
+    (tmp_path / "agent" / "__init__.py").write_text("from ..rdf import turtle\n")
+    (tmp_path / "agent" / "tools" / "sql.py").write_text(
+        "from . import base\n"
+        "from ..model import ToolSpec\n"
+        "from ...domain.text import dumps\n"
+        "from ... import pg\n"
+        "from ...commands import ask\n"
+        "from ...seed.load import tables_sql\n"
+    )
+
+    assert layer_problems(tmp_path) == [
+        "__init__.py (agent) imports rdf",
+        "sql.py (agent) imports pg",
+        "sql.py imports commands",
+        "sql.py (agent) imports seed",
+    ]
 
 
 def test_no_layer_package_imports_the_connection_helpers_or_the_probes() -> None:
@@ -123,7 +160,7 @@ def httpx_problems(root: Path) -> list[str]:
     for path in sorted((root / "agent").rglob("*.py")):
         if path == provider:
             continue
-        for module in imported_modules(path):
+        for module in imported_modules(path, root):
             if module.split(".")[0] == "httpx":
                 problems.append(f"{path.relative_to(root)} imports {module}")
     return problems
@@ -155,17 +192,18 @@ AGENT_MODULES_ALLOWED = (
 )
 
 
-def imported_names(path: Path) -> list[str]:
+def imported_names(path: Path, root: Path) -> list[str]:
     """Each module imported, and each name taken from a package of ours as `package.name`."""
     names: list[str] = []
     for node in ast.walk(ast.parse(path.read_text())):
         if isinstance(node, ast.Import):
             names += [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            if node.module.startswith("semantic_lab"):
-                names += [f"{node.module}.{alias.name}" for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            module = source_module(node, path, root)
+            if module.startswith("semantic_lab"):
+                names += [f"{module}.{alias.name}" for alias in node.names]
             else:
-                names.append(node.module)
+                names.append(module)
     return names
 
 
@@ -177,7 +215,7 @@ def vocabulary_problems(root: Path) -> list[str]:
         path = root / "agent" / name
         if not path.exists():
             continue
-        for module in imported_names(path):
+        for module in imported_names(path, root):
             if module.split(".")[0] in sys.stdlib_module_names:
                 continue
             if module.startswith("semantic_lab.domain."):
@@ -201,7 +239,7 @@ def test_the_vocabulary_guard_refuses_a_provider_and_a_tool_in_the_loop(tmp_path
         "from semantic_lab.agent import ollama, trace\n"
         "from semantic_lab.agent.tools import sql\n"
         "import semantic_lab.agent.profiles\n"
-        "from semantic_lab.agent.tools.base import dumps\n"
+        "from semantic_lab.agent.tools.base import ToolError\n"
         "from semantic_lab.domain.values import json_safe\n"
     )
 
@@ -209,4 +247,21 @@ def test_the_vocabulary_guard_refuses_a_provider_and_a_tool_in_the_loop(tmp_path
         "loop.py imports semantic_lab.agent.ollama",
         "loop.py imports semantic_lab.agent.tools.sql",
         "loop.py imports semantic_lab.agent.profiles",
+    ]
+
+
+def test_the_vocabulary_guard_sees_through_a_relative_import(tmp_path: Path) -> None:
+    (tmp_path / "agent").mkdir()
+    (tmp_path / "agent" / "loop.py").write_text(
+        "from . import ollama, trace\n"
+        "from .tools import sql\n"
+        "from .tools.base import ToolError\n"
+        "from ..domain.text import dumps\n"
+        "from ..graph import query\n"
+    )
+
+    assert vocabulary_problems(tmp_path) == [
+        "loop.py imports semantic_lab.agent.ollama",
+        "loop.py imports semantic_lab.agent.tools.sql",
+        "loop.py imports semantic_lab.graph.query",
     ]

@@ -29,7 +29,17 @@ PASSWORD_ALGORITHM = b"scram-sha-256"
 RESERVED_NAMES = ("public", "none")
 RESERVED_PREFIX = "pg_"
 
-ATTRIBUTES = "nosuperuser nocreatedb nocreaterole noreplication nobypassrls"
+# How grave an error must be for the server's log to hold the statement that met it.
+STATEMENT_LOG = "log_min_error_statement"
+
+# The rights a role holds by attribute, each with the word that takes it away. A superuser is
+# refused before, and a new role has none of them.
+ATTRIBUTES = (
+    ("rolcreatedb", "nocreatedb"),
+    ("rolcreaterole", "nocreaterole"),
+    ("rolreplication", "noreplication"),
+    ("rolbypassrls", "nobypassrls"),
+)
 
 
 class ReaderError(Exception):
@@ -112,43 +122,98 @@ def _admit(cursor: psycopg.Cursor[Any], reader: Reader) -> None:
     password goes in as a SCRAM verifier made on the client: `create role` is a utility
     statement that takes no parameters, so a clear password would sit in the statement text and
     in the server's log when the statement fails. `pg_read_all_data` would be shorter, but it
-    reads `pg_authid`. A role that exists already keeps no right it was given by attribute or by
-    setting: both statements spell the attributes out and `reset all` clears the role's own
-    settings. A membership was granted by someone else, so the rebuild refuses it instead of
-    revoking it.
+    reads `pg_authid`. A role that exists already loses each right it was given by attribute, which
+    `_clear_attributes` takes away, and its settings for the server and for this database, which
+    `reset all` takes away. For an owner that is no superuser, `reset all` leaves a setting only
+    a superuser may set. A membership was granted by someone else, so the rebuild refuses it
+    instead of revoking it, and it refuses a right on any other object, or the ownership of one,
+    the same way.
+
+    `pg_shdepend` holds a row for each object of the server whose access list names a role, and
+    for each one a role owns, and nothing for what the role may do as everyone may. It is read
+    after the drop of the 17 tables, so a row that is left is a right outside them.
     """
     row = cursor.execute(
         "select current_user = %(name)s, "
         "coalesce((select rolsuper from pg_roles where rolname = %(name)s), false), "
         "exists (select 1 from pg_roles where rolname = %(name)s), "
         "exists (select 1 from pg_auth_members m join pg_roles r on r.oid = m.member "
-        "where r.rolname = %(name)s)",
+        "where r.rolname = %(name)s), "
+        "exists (select 1 from pg_shdepend d join pg_roles r on r.oid = d.refobjid "
+        "where d.refclassid = 'pg_authid'::regclass and d.deptype in ('a', 'o') "
+        "and r.rolname = %(name)s)",
         {"name": reader.name},
     ).fetchone()
     if row is None:
         raise ReaderError("the server did not say whether the reader exists")
-    own, superuser, exists, member = row
+    own, superuser, exists, member, holds = row
     if own:
         raise ReaderError("the reader is the user that rebuilds the tables")
     if superuser:
         raise ReaderError("the reader is a superuser")
     if member:
         raise ReaderError("the reader is a member of another role")
+    if holds:
+        raise ReaderError("the reader holds a right outside the 17 tables")
     verifier = cursor.connection.pgconn.encrypt_password(
         reader.password.encode(), reader.name.encode(), PASSWORD_ALGORITHM
     ).decode()
     name = sql.Identifier(reader.name)
-    login = sql.SQL(f"login {ATTRIBUTES} password {{}}").format(sql.Literal(verifier))
+    login = sql.SQL("login password {}").format(sql.Literal(verifier))
     if exists:
-        cursor.execute(sql.SQL("alter role {} {}").format(name, login))
+        _clear_attributes(cursor, reader.name)
+        _run_unlogged(cursor, sql.SQL("alter role {} {}").format(name, login))
         cursor.execute(sql.SQL("alter role {} reset all").format(name))
+        database = sql.Identifier(cursor.connection.info.dbname)
+        cursor.execute(
+            sql.SQL("alter role {} in database {} reset all").format(name, database)
+        )
     else:
-        cursor.execute(sql.SQL("create role {} {}").format(name, login))
+        _run_unlogged(cursor, sql.SQL("create role {} {}").format(name, login))
     cursor.execute(
         sql.SQL("grant select on {} to {}").format(
             sql.SQL(", ").join(sql.Identifier(table) for table in TABLES), name
         )
     )
+
+
+def _clear_attributes(cursor: psycopg.Cursor[Any], name: str) -> None:
+    """Take from an existing role each right it holds by attribute, or raise `ReaderError`.
+
+    Postgres lets an owner that is no superuser name only the attributes it holds itself, even to
+    take one away, so the statement names the ones the role has and there is none when it has none.
+    """
+    held = cursor.execute(
+        sql.SQL("select {} from pg_roles where rolname = {}").format(
+            sql.SQL(", ").join(sql.Identifier(column) for column, _ in ATTRIBUTES),
+            sql.Literal(name),
+        )
+    ).fetchone()
+    assert held is not None  # the caller found the role
+    clear = [word for has, (_, word) in zip(held, ATTRIBUTES, strict=True) if has]
+    if not clear:
+        return
+    try:
+        cursor.execute(sql.SQL(f"alter role {{}} {' '.join(clear)}").format(sql.Identifier(name)))
+    except psycopg.errors.InsufficientPrivilege:
+        raise ReaderError("the reader holds a right the owner cannot take away") from None
+
+
+def _run_unlogged(cursor: psycopg.Cursor[Any], statement: sql.Composed) -> None:
+    """Run a statement the server's log must not hold if it fails, because the verifier is in it.
+
+    Setting `log_min_error_statement` needs a superuser or a role that was granted it. For any
+    other role the statement runs with the server's setting, and a failure puts it in the log.
+    """
+    row = cursor.execute(
+        "select current_setting(%(setting)s) where has_parameter_privilege(%(setting)s, 'set')",
+        {"setting": STATEMENT_LOG},
+    ).fetchone()
+    if row is not None:
+        cursor.execute("select set_config(%s, 'panic', true)", (STATEMENT_LOG,))
+    cursor.execute(statement)
+    if row is not None:
+        cursor.execute("select set_config(%s, %s, true)", (STATEMENT_LOG, row[0]))
 
 
 def rebuild(
@@ -161,8 +226,8 @@ def rebuild(
     and a view or foreign key outside the 17 tables makes the drop fail instead of vanishing. On
     a connection that already has a transaction open, the rebuild runs as a savepoint of that
     transaction. The role, its password and its grants are part of the transaction, so a
-    failure leaves the role as it was. A reader that is the connection's own user or a superuser
-    raises `ReaderError` and nothing changes.
+    failure leaves the role as it was. A reader that is the connection's own user or a superuser,
+    or that holds more than the rebuild gives it, raises `ReaderError` and nothing changes.
     """
     counts: dict[str, int] = {}
     with connection.transaction(), connection.cursor() as cursor:

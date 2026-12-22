@@ -5,11 +5,9 @@ import re
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 
-from semantic_lab.agent.tools.base import dumps
+from semantic_lab.domain.text import HIDDEN, dumps
 
 Event = dict[str, object]
-
-BLANK = "***"
 
 
 def start(
@@ -42,13 +40,16 @@ def call(
     rows: int | None,
     chars: int,
     cut: bool,
+    read_from_text: int | None,
     seconds: float,
     model_seconds: float,
     prompt_tokens: int | None,
     output_tokens: int | None,
 ) -> Event:
     """One step. `seconds` is the tool's time and `model_seconds` the model's, and `chars` the
-    length of what the model was shown."""
+    length of what the model was shown. `read_from_text` is how many values of an accepted
+    `final_answer` the model wrote as a text and the check read as a number, and None for every
+    other call."""
     return {
         "event": "call",
         "step": step,
@@ -59,6 +60,7 @@ def call(
         "rows": rows,
         "chars": chars,
         "cut": cut,
+        "read_from_text": read_from_text,
         "seconds": seconds,
         "model_seconds": model_seconds,
         "prompt_tokens": prompt_tokens,
@@ -92,7 +94,7 @@ def line(event: Mapping[str, object]) -> str:
     """One line of strict JSON with no line break in it. A character UTF-8 cannot hold is
     written as its escape, so the line can always be written to a file.
 
-    The escaping is `tools.base.dumps`'s, which the results of the tools already go through.
+    The escaping is `domain.text.dumps`'s, which the results of the tools already go through.
     Raises ValueError for a NaN or an infinity.
     """
     return dumps(event)
@@ -126,7 +128,7 @@ def _forms(secret: str) -> list[str]:
 
 def _blank(value: object, pattern: re.Pattern[str]) -> object:
     if isinstance(value, str):
-        return pattern.sub(BLANK, value)
+        return pattern.sub(HIDDEN, value)
     if isinstance(value, Mapping):
         return {_blank(key, pattern): _blank(item, pattern) for key, item in value.items()}
     if isinstance(value, list):

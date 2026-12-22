@@ -6,13 +6,29 @@ from dataclasses import dataclass
 from datetime import date
 
 import neo4j
-from neo4j.exceptions import Neo4jError
-from neo4j.time import Date
+from neo4j.exceptions import BrokenRecordError, ClientError, Forbidden, Neo4jError
+from neo4j.graph import Node, Path, Relationship
+from neo4j.spatial import Point
+from neo4j.time import Date, DateTime, Duration, Time
+from neo4j.vector import Vector
 
 READ_TIMEOUT_SECONDS = 30.0
 # What Neo4j answers when the timeout stops a read (measured on the test stack). Its own text asks
 # the client to retry, which invites a model to send the same query again.
 TIMEOUT_CODE = "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
+# A login the server no longer takes. The driver has a class for some of these codes only.
+SECURITY_PREFIX = "Neo.ClientError.Security."
+# Where Neo4j files an ordinary mistake of a query, such as a unit `date.truncate` does not have,
+# though the rest of `DatabaseError` is the server's own (measured on the test stack).
+STATEMENT_PREFIX = "Neo.DatabaseError.Statement."
+# What a query that collects too much gets, though Neo4j files it under the errors to retry
+# (measured on the test stack). A smaller query runs.
+MEMORY_CODES = (
+    "Neo.TransientError.General.MemoryPoolOutOfMemoryError",
+    "Neo.TransientError.General.OutOfMemoryError",
+)
+# The server is fine: the driver has no Python value for one the server sent.
+UNREADABLE = "a value in the result cannot be read, such as a date before year 1 or after 9999"
 
 # A read transaction does not stop a procedure call or a file load: `CALL dbms.listConfig()` and
 # `LOAD CSV FROM 'http://...'` both run in one. Neo4j also decodes `\uXXXX` before it parses, so
@@ -66,10 +82,13 @@ def read(
     The timeout must sit on the work function: `Session.run` takes no timeout, and a `timeout`
     keyword there becomes a query parameter.
 
-    A query the server refuses or stops raises `QueryError`, and one the timeout stopped says
-    `the query ran past <timeout> s` in place of the server's text. Any other driver error, such
-    as a lost connection (`ServiceUnavailable`), passes through as the driver raised it. Its
-    message is the driver's own and can hold a credential, so a caller redacts it with
+    A query the server refuses, stops or fails to run for a fault of its own, and one whose
+    result holds a value a row cannot, raises `QueryError`, and one the timeout stopped says
+    `the query ran past <timeout> s` in place of the server's text. Every other error is a
+    failure of the server and passes through as the driver raised it: a `Neo4jError` such as a
+    login the server no longer takes (`AuthError`) or a database that is not there
+    (`DatabaseUnavailable`), and a `DriverError` such as a lost connection
+    (`ServiceUnavailable`). Its message can hold a credential, so a caller redacts it with
     `bolt.detail`.
     """
 
@@ -102,13 +121,28 @@ def read(
     try:
         with driver.session() as session:
             return session.execute_read(work)
+    except BrokenRecordError:
+        raise QueryError(UNREADABLE) from None
     except Neo4jError as error:
         if error.code == TIMEOUT_CODE:
             raise QueryError(f"the query ran past {timeout:g} s") from None
+        if not _is_of_the_query(error):
+            raise
         first = (error.message or "").splitlines()
         raise QueryError(
             f"{type(error).__name__}: {first[0]}" if first else type(error).__name__
         ) from None
+
+
+def _is_of_the_query(error: Neo4jError) -> bool:
+    """Whether another query could go better, by the error's class and its Neo4j code. A refused
+    login is not the query's, and neither is an error the server asks to retry (`TransientError`)
+    or a failure of its own (`DatabaseError`), apart from the memory codes and the
+    `DatabaseError` codes of a statement."""
+    code = error.code or ""
+    if isinstance(error, ClientError):
+        return isinstance(error, Forbidden) or not code.startswith(SECURITY_PREFIX)
+    return code.startswith(STATEMENT_PREFIX) or code in MEMORY_CODES
 
 
 def _plain(name: str, value: object) -> object:
@@ -123,4 +157,24 @@ def _plain(name: str, value: object) -> object:
         return {key: _plain(name, item) for key, item in value.items()}
     # A column name is the caller's text, so a line break in it must not split the error.
     shown = " ".join(name.splitlines())
-    raise QueryError(f"column {shown} holds a {type(value).__name__}: return its properties")
+    if isinstance(value, Relationship):
+        raise QueryError(
+            f"column {shown} holds a relationship: for a relationship r, return type(r) and the "
+            "properties you want by name"
+        )
+    if isinstance(value, Path):
+        raise QueryError(
+            f"column {shown} holds a path: for a path p, return length(p), or a list such as "
+            "[n IN nodes(p) | n.code] or [r IN relationships(p) | type(r)]"
+        )
+    if isinstance(value, Node):
+        raise QueryError(f"column {shown} holds a Node: return its properties")
+    if isinstance(value, Vector):
+        raise QueryError(f"column {shown} holds a vector: put toString() around the value")
+    if isinstance(value, DateTime | Time | Duration | Point):
+        raise QueryError(
+            f"column {shown} holds a {type(value).__name__}: put toString() around the value, or return one part "
+            "of it"
+        )
+    # Inside a list or a map the driver leaves a mark for a value it could not read.
+    raise QueryError(UNREADABLE)

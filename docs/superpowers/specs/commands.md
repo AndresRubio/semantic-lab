@@ -23,8 +23,9 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
   makes the read-only role that `SEMANTIC_LAB_POSTGRES_READER_DSN` names, when it is missing,
   sets its password and grants it `select` on the 17 tables: see "The reader role". It exits 1
   with one `reader:` line, and changes nothing, when that DSN names the user that rebuilds, a
-  superuser, a role that belongs to another role or a reserved name (`public`, `none` or one
-  that starts `pg_`).
+  superuser, a role that belongs to another role, a role that holds a right outside the 17
+  tables or a reserved name (`public`, `none` or one that starts `pg_`), and when the reader
+  holds a right the owner cannot take away.
 - `uv run --env-file .env python -m semantic_lab.commands.graph` [writes]: rebuilds the graph in
   Neo4j from the Postgres rows and the four taxonomies, so it needs a seeded Postgres and a
   running Neo4j. It runs the three loaders, the reader of the Cube model in `cube/model/` and the
@@ -46,9 +47,13 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
   `DRIFT`, `MISSING` or `ERROR` for each. A question with a `cypher` field, the nine path
   questions, also has its Cypher run in a read transaction once its SQL matches the stored
   answer, so Neo4j has to be up and the graph rebuilt first. A Cypher that disagrees prints
-  `DRIFT <id>  cypher` and one that fails prints `ERROR <id>  cypher: <reason>`. A question with
-  a `[question.cube]` table, the 18 metric, hierarchy and mixed questions, also has its Cube query
-  sent to Cube once its SQL, and its Cypher where it has one, match the stored answer, so Cube has
+  `DRIFT <id>  cypher` and one that fails prints `ERROR <id>  cypher: <reason>`. A Neo4j that
+  fails itself, because it is gone or no longer takes the login, ends the run with one
+  `neo4j: <reason>` line on stderr and exit 1. A date before year 1 or after 9999 in a Cypher's
+  result, which the driver cannot read, is no such failure: it is that question's
+  `ERROR <id>  cypher: <reason>` line, and the command goes on to the next question.
+  A question with a `[question.cube]` table, the 18 metric, hierarchy and mixed questions, also
+  has its Cube query sent to Cube once its SQL, and its Cypher where it has one, match the stored answer, so Cube has
   to be up. Its rows are rounded half up to the places the table gives and compared with the
   stored answer as the SQL's rows are. A Cube query that disagrees prints `DRIFT <id>  cube`, and
   one Cube refuses prints `ERROR <id>  cube: <reason>` and the next question still runs. A Cube
@@ -67,20 +72,30 @@ what the tags `[writes]` and `[read-only]` mean. Run each one from the repositor
 makes it in the transaction that rebuilds the tables, because a rebuild drops the tables and a
 plain grant goes with them. The role's name and password come from
 `SEMANTIC_LAB_POSTGRES_READER_DSN`, the setting that is also the address the tools connect to.
-The rebuild sets the password as a SCRAM verifier, so no statement holds it, and states the
-role without superuser, database creation, role creation, replication and row-security bypass
-on every run, with its own settings reset. It is no member of `pg_read_all_data`, because that
-role reads `pg_authid`. It holds `select` on the 17 tables and nothing else the rebuild gives.
+The rebuild sets the password as a SCRAM verifier, so no statement holds it. A role that exists
+already loses its own settings, the server-wide ones and the ones for the current database, and
+any database creation, role creation, replication and row-security bypass it was given. For an
+owner that is no superuser, a setting only a superuser may set stays, and it can take away only
+the rights it holds itself: for another one the rebuild stops with
+`reader: the reader holds a right the owner cannot take away`. It is no member of
+`pg_read_all_data`, because that role reads `pg_authid`. It holds `select` on the 17 tables and
+nothing else the rebuild gives.
 
 By Postgres defaults the role can still connect to the other databases of the server, execute
 the functions granted to `public` and read the catalogs, where it sees the names of the roles
-and no password hash. A grant someone adds by hand outside the 17 tables stays, because the
-rebuild does not revoke it. Outside a read-only transaction the role can also change its own
-password and settings, create temporary tables and create large objects, so the SQL tool keeps
-every statement in a read-only transaction and refuses a connection that is not read-only. It
-also refuses a connection whose role is a superuser, which a read-only transaction does not
-keep from the password hashes and the server's files. Postgres reports `is_superuser` when the
-connection opens, so that check sends no statement.
+and no password hash. A right given to the role itself outside the 17 tables is refused: a grant
+on any other object, or the ownership of one, in any database of the server makes the rebuild
+stop with `reader: the reader holds a right outside the 17 tables`. Two databases on one server
+therefore need two reader roles. When the statement that makes or alters the role fails, the
+rebuild keeps it out of the server's log only as far as `log_min_error_statement` goes, because
+the verifier is in it: a server with `log_statement` set still logs it. Setting
+`log_min_error_statement` takes a superuser or a role that was granted `set` on it, and with
+any other owner the log holds the statement. Outside a read-only transaction the role can also
+change its own password and settings, create temporary tables and create large objects, so the
+SQL tool keeps every statement in a read-only transaction and refuses a connection that is not
+read-only. It also refuses a connection whose role is a superuser, which a read-only
+transaction does not keep from the password hashes and the server's files. Postgres reports
+`is_superuser` when the connection opens, so that check sends no statement.
 
 ## The ontology
 
@@ -140,8 +155,9 @@ connection opens, so that check sends no statement.
   password holds no secret and passes. A reader role the server refuses, for a wrong password or
   a role that does not exist, gets one line that ends with the hint that the seed command makes
   the role, and any other failure to connect gets the line alone. The SQL tools refuse a
-  connection whose role is a superuser, so a reader DSN that names one, such as the owner `lab`
-  that the Postgres container makes, ends the run as `service_error` at the first `sql_query`.
+  connection whose role is a superuser, so under `sql` and `full+sql` a reader DSN that names one,
+  such as the owner `lab` that the Postgres container makes, ends the command before the model is
+  asked, with `postgres: the connection's role is a superuser`.
   Each call prints one line, such as `1  cube_meta {}  ok  4584 chars  model 1.2s  tool 0.1s`,
   with a count such as `5 rows` in place of the characters when the result has rows, followed by
   `, cut` when a tool cut it. A run that ends in an answer prints
@@ -151,12 +167,16 @@ connection opens, so that check sends no statement.
   `<outcome>: <detail>` on stderr and the trace path on stdout. The trace is one JSON line for
   each event, `start`, one `call` for each step and `end`, in a new file, `traces/<time>-<profile>.jsonl`
   unless `--trace` names another. A path that exists is refused, `traces/` is ignored by git, and
-  a trace holds the size of each tool result, never the rows a tool returned, and no credential. The command
+  a trace holds the size of each tool result, never the rows a tool returned, and no credential.
+  A value of the final answer that is a number written as text, such as `"96"`, is read as that
+  number, and the `call` line of that `final_answer` counts such values in `read_from_text`,
+  which is null for every other call. A text that holds a secret is blanked first, so it is
+  shown with `***` and read as no number. The command
   leaves the model in Ollama's memory until Ollama's own keep-alive ends. It exits 0 for an
   answer and 1 for every other outcome, for a store, a file or Ollama that fails before the run
   with one line on stderr, for an exception no tool or model expected and for an interrupt, and
-  2 for a bad argument, a missing setting, a secret shorter than 8 characters or a trace path
-  that exists.
+  2 for a bad argument, a missing setting, a secret shorter than 8 characters, a reader DSN whose
+  role is a superuser under a profile with the SQL tools or a trace path that exists.
 - `uv run --env-file .env pytest -m model -q` [read-only]: asks the local model for its first
   tool call of a question, through the agent's own request, and unloads the model afterwards.
   It needs Ollama running with the model named in `.env`, and no Docker stack.
@@ -170,8 +190,9 @@ connection opens, so that check sends no statement.
   the password hashes and the server's files and writes nothing, and it reads the 17 tables
   whole, so a file of runs holds rows of the data: run it against a throwaway stack only and
   read a file of runs before committing it. A result of more than 200 rows or 6,000 characters
-  is a `wrong_rows` run with no rows. A reader DSN whose role is a superuser makes every run an
-  `sql_error` with `postgres: the connection's role is a superuser`. It writes one line for each
+  is a `wrong_rows` run with no rows. A reader DSN whose role is a superuser ends the command before
+  any model is asked, with `postgres: the connection's role is a superuser`, and a role the server
+  refuses ends it with the same hint about the seed command as in `ask`. It writes one line for each
   run to the `--out` file, which must not exist, and prints one line for each model at the end.
   `--reply json` takes the query through Ollama's structured output where `fenced` takes it from
   a ```` ```sql ```` block.
@@ -181,8 +202,8 @@ connection opens, so that check sends no statement.
   a run that wrote no line leaves no file. It exits 0, 1 when a model could not be loaded or
   could not be unloaded, Postgres is down, a query ended the connection, the run was
   interrupted, the question files cannot be read or the `--out` file cannot be written,
-  and 2 on a bad argument, a model named twice, a missing setting or an `--out` path that
-  exists.
+  and 2 on a bad argument, a model named twice, a missing setting, a reader DSN whose role is a
+  superuser or an `--out` path that exists.
   The runs behind the figures in `measured-facts.md` are in `questions/baseline/`. They were
   made on 2026-12-09 over the 8 development questions of that day, and the three models took
   about 40 minutes for both reply forms. The tool now asks the 18 development questions, so a

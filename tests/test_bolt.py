@@ -1,3 +1,6 @@
+import logging
+import subprocess
+import sys
 from typing import Any
 
 import neo4j
@@ -13,7 +16,7 @@ def test_the_default_timeout_is_5_seconds() -> None:
     assert bolt.CONNECT_TIMEOUT_SECONDS == 5
 
 
-def test_connect_builds_the_driver_with_the_timeout_and_no_retry(
+def test_connect_builds_the_driver_with_the_timeout_no_retry_and_no_notification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[dict[str, Any]] = []
@@ -35,6 +38,7 @@ def test_connect_builds_the_driver_with_the_timeout_and_no_retry(
             "auth": ("neo4j", PASSWORD),
             "connection_timeout": 2,
             "max_transaction_retry_time": 0,
+            "notifications_min_severity": neo4j.NotificationMinimumSeverity.OFF,
         },
         {"verified": True},
     ]
@@ -92,3 +96,23 @@ def test_detail_blanks_the_password() -> None:
         bolt.detail(RuntimeError(f"bad {PASSWORD}"), PASSWORD)
         == "RuntimeError: bad ***"
     )
+
+
+def test_a_line_the_driver_logs_prints_nothing_and_still_reaches_a_handler_that_is_set_up(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # pytest installs a handler, so what a command would print shows in a process of its own.
+    script = (
+        "import logging\n"
+        "from semantic_lab import bolt\n"
+        "logging.getLogger('neo4j.io').error('a lost connection')\n"
+        "logging.getLogger('another').error('another library')\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+
+    logging.getLogger("neo4j.io").error("a lost connection")
+
+    assert (ran.stderr, ran.returncode) == ("another library\n", 0)
+    assert caplog.messages == ["a lost connection"]

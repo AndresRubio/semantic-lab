@@ -13,6 +13,8 @@ from semantic_lab.domain.graph import GraphSchema, graph_schema
 from semantic_lab.domain.mapping import Mapping
 from semantic_lab.domain.ontology import Ontology
 from semantic_lab.evals import questions, scorer
+from semantic_lab.graph import query
+from semantic_lab.graph.query import QueryError
 from tests.support.paths import ROOT
 
 QUESTIONS = ROOT / "questions"
@@ -106,6 +108,53 @@ def test_a_whole_node_is_refused_with_the_way_out(tools: tuple[Tool, Tool]) -> N
     assert "return its properties" in refusal_of(tools, "MATCH (l:Lot) RETURN l LIMIT 1")
 
 
+@pytest.mark.parametrize(
+    ("refused", "advised", "row"),
+    [
+        (
+            "RETURN datetime('2025-03-18T10:00:00Z') AS d",
+            "RETURN toString(datetime('2025-03-18T10:00:00Z')) AS d, "
+            "datetime('2025-03-18T10:00:00Z').year AS year",
+            ["2025-03-18T10:00:00Z", 2025],
+        ),
+        (
+            "RETURN duration('P1DT2H') AS d",
+            "RETURN toString(duration('P1DT2H')) AS d, duration('P1DT2H').days AS days",
+            ["P1DT2H", 1],
+        ),
+        (
+            "RETURN point({x: 1, y: 2}) AS p",
+            "RETURN toString(point({x: 1, y: 2})) AS p, point({x: 1, y: 2}).x AS x",
+            ["point({x: 1.0, y: 2.0, crs: 'cartesian'})", 1.0],
+        ),
+        (
+            "MATCH (:Order {code: 'O-00001'})-[r:CONTAINS]->() RETURN r ORDER BY r.line LIMIT 1",
+            "MATCH (:Order {code: 'O-00001'})-[r:CONTAINS]->() RETURN type(r) LIMIT 1",
+            ["CONTAINS"],
+        ),
+        (
+            "MATCH p = (:Lot {code: 'L-0417'})-[:SHIPPED_IN]->() RETURN p",
+            "MATCH p = (:Lot {code: 'L-0417'})-[:SHIPPED_IN]->() RETURN length(p), "
+            "[n IN nodes(p) | n.code][0], [r IN relationships(p) | type(r)]",
+            [1, "L-0417", ["SHIPPED_IN"]],
+        ),
+        (
+            "RETURN vector([1.0, 2.0], 2, FLOAT32) AS v",
+            "RETURN toString(vector([1.0, 2.0], 2, FLOAT32)) AS v",
+            ["vector([1.0, 2.0], 2, FLOAT32)"],
+        ),
+    ],
+    ids=["datetime", "duration", "point", "relationship", "path", "vector"],
+)
+def test_a_refused_value_comes_back_when_the_query_does_what_the_refusal_says(
+    tools: tuple[Tool, Tool], refused: str, advised: str, row: list[object]
+) -> None:
+    message = refusal_of(tools, refused)
+
+    assert "toString()" in message or "type(r)" in message
+    assert run(tools, advised)["rows"] == [row]
+
+
 def test_a_date_is_shown_as_year_month_day(tools: tuple[Tool, Tool]) -> None:
     result = run(tools, "MATCH (l:Lot {code: 'L-0417'}) RETURN l.harvestedOn")
 
@@ -168,14 +217,14 @@ HOSTILE: list[Any] = [
     ),
     pytest.param(
         f"MATCH p = (:Lot {LOT})-[:SHIPPED_IN]->() RETURN p",
-        ERROR, "column p holds a Path: return its properties", id="a-path",
+        ERROR, "column p holds a path: for a path p, return length(p)", id="a-path",
     ),
     pytest.param(
         f"MATCH (l:Lot {LOT}) RETURN l", ERROR, "column l holds a Node: return its properties",
         id="a-node",
     ),
     pytest.param(
-        f"MATCH (:Lot {LOT})-[r:SHIPPED_IN]->() RETURN r", ERROR, "column r holds a",
+        f"MATCH (:Lot {LOT})-[r:SHIPPED_IN]->() RETURN r", ERROR, "column r holds a relationship: for a relationship r, return type(r)",
         id="a-relationship",
     ),
     pytest.param(
@@ -187,14 +236,14 @@ HOSTILE: list[Any] = [
         id="a-node-in-a-map",
     ),
     pytest.param(
-        "RETURN point({x: 1, y: 2}) AS p", ERROR, "column p holds a CartesianPoint",
+        "RETURN point({x: 1, y: 2}) AS p", ERROR, "column p holds a CartesianPoint: put toString() around the value",
         id="a-point",
     ),
     pytest.param(
-        "RETURN duration('P1DT2H') AS d", ERROR, "column d holds a Duration", id="a-duration"
+        "RETURN duration('P1DT2H') AS d", ERROR, "column d holds a Duration: put toString() around the value", id="a-duration"
     ),
     pytest.param(
-        "RETURN datetime('2025-03-18T10:00:00Z') AS t", ERROR, "column t holds a DateTime",
+        "RETURN datetime('2025-03-18T10:00:00Z') AS t", ERROR, "column t holds a DateTime: put toString() around the value",
         id="a-datetime",
     ),
     pytest.param(
@@ -202,7 +251,12 @@ HOSTILE: list[Any] = [
         id="a-date-past-year-9999",
     ),
     pytest.param(
-        "RETURN [date({year: 10000})] AS d", ERROR, "column d holds a", id="a-date-past-9999-in-a-list",
+        "RETURN [date({year: 10000})] AS d", ERROR, "a value in the result cannot be read, such as a date before year 1 or after 9999",
+        id="a-date-past-9999-in-a-list",
+    ),
+    pytest.param(
+        "RETURN {a: [date({year: 10000})]} AS d", ERROR, "a value in the result cannot be read, such as a date before year 1 or after 9999",
+        id="a-date-past-9999-in-a-map",
     ),
     pytest.param(
         "RETURN {a: [1, 2], b: [{c: [3]}]} AS m",
@@ -216,6 +270,10 @@ HOSTILE: list[Any] = [
     pytest.param(
         "RETURN 9223372036854775807 + 1 AS n", ERROR, "ClientError: long overflow",
         id="an-integer-past-the-largest",
+    ),
+    pytest.param(
+        "RETURN 1" + "0" * 5000 + " AS n", ERROR, "CypherSyntaxError: integer is too large",
+        id="an-integer-of-5001-digits",
     ),
     pytest.param(
         "RETURN 0.0 / 0.0 AS n", RESULT, '{"columns": ["n"], "rows": [["nan"]]}', id="a-nan"
@@ -283,4 +341,63 @@ def test_the_next_query_runs_after_a_result_the_driver_could_not_read(
     with pytest.raises(ToolError):
         tools[1].run({"cypher": cypher})
 
+    assert run(tools, "RETURN 1 AS n") == {"columns": ["n"], "rows": [[1]]}
+
+
+@pytest.mark.parametrize(
+    "cypher",
+    [
+        "MATCH (l:Lot) RETURN date.truncate('quarters', l.harvestedOn)",
+        "MATCH (a:Lot), (b:Lot) WHERE a.code IN ['L-0417', 'L-0152'] "
+        "AND b.code IN ['L-0417', 'L-0152'] "
+        "MATCH p = shortestPath((a)-[*..6]-(b)) RETURN length(p)",
+    ],
+    ids=["a-unit-date-truncate-lacks", "a-shortest-path-from-a-node-to-itself"],
+)
+def test_a_query_neo4j_files_under_its_database_errors_is_the_querys_fault_and_the_next_one_runs(
+    tools: tuple[Tool, Tool], driver: neo4j.Driver, cypher: str
+) -> None:
+    with pytest.raises(QueryError) as caught:
+        query.read(driver, cypher)
+
+    assert str(caught.value).startswith("DatabaseError: ")
+    assert refusal_of(tools, cypher) == str(caught.value)
+    assert run(tools, "RETURN 1 AS n") == {"columns": ["n"], "rows": [[1]]}
+
+
+def test_a_password_changed_during_a_run_is_a_service_failure(
+    projected: Settings, driver: neo4j.Driver, mapping: Mapping, ontology: Ontology
+) -> None:
+    def administer(command: str) -> None:
+        with driver.session(database="system") as session:
+            session.run(command).consume()
+
+    administer("CREATE USER probe SET PASSWORD 'probe-password-1' CHANGE NOT REQUIRED")
+    try:
+        with bolt.connect(projected.neo4j_uri, "probe", "probe-password-1") as own:
+            tool = graph_tools.tools(own, graph_schema(mapping, ontology))[1]
+            assert json.loads(tool.run({"cypher": "RETURN 1 AS n"}).text)["rows"] == [[1]]
+            administer("ALTER USER probe SET PASSWORD 'probe-password-2'")
+            # A connection that logged in stays open, so the pool's one is held and the tool
+            # has to log in again.
+            with own.session() as holding, holding.begin_transaction() as transaction:
+                transaction.run("RETURN 1").consume()
+                with pytest.raises(ServiceFailure) as caught:
+                    tool.run({"cypher": "RETURN 1 AS n"})
+    finally:
+        administer("DROP USER probe")
+
+    assert str(caught.value) == "neo4j: AuthError: Neo.ClientError.Security.Unauthorized"
+
+
+def test_a_query_that_takes_too_much_memory_is_a_tool_error_and_the_next_one_runs(
+    tools: tuple[Tool, Tool],
+) -> None:
+    message = refusal_of(
+        tools,
+        "UNWIND range(1, 1000000000) AS n WITH collect([i IN range(1, 1000) | i + n]) AS c "
+        "RETURN size(c)",
+    )
+
+    assert message.startswith("TransientError: ")
     assert run(tools, "RETURN 1 AS n") == {"columns": ["n"], "rows": [[1]]}

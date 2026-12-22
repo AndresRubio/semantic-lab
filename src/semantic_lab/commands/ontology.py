@@ -23,6 +23,7 @@ from semantic_lab.domain.ontology import NAMESPACE, Ontology
 from semantic_lab.domain.sample import first_orders
 from semantic_lab.domain.semantic import SemanticModel
 from semantic_lab.domain.taxonomy import Taxonomy
+from semantic_lab.domain.text import line_of
 from semantic_lab.rdf import export, shacl
 from semantic_lab.rdf.mapping import load_mapping
 from semantic_lab.rdf.ontology import ontology_graph, ontology_of
@@ -71,7 +72,7 @@ def main(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
             args.ontology_dir, args.cube_dir, args.seed, None if args.full else args.orders
         )
     except (TaxonomyError, OntologyError, MappingError, GenerationError) as error:
-        err.write(f"ontology: {' '.join(str(error).split())}\n")
+        err.write(f"ontology: {line_of(error)}\n")
         return 1
     for check in checks:
         status = "FAIL" if check.problems else "ok"
@@ -129,7 +130,7 @@ def mapping_check(
     try:
         model = load_model(cube_directory)
     except ModelError as error:
-        unread.append(" ".join(str(error).split()))
+        unread.append(line_of(error))
     if mapping is None or model is None:
         return Check("mapping", "not read", tuple(unread)), None
     if taxonomy is None or ontology is None:
@@ -202,7 +203,7 @@ def shapes_then_loader[T](
     try:
         return found, load(graph)
     except refusal as error:
-        return (f"loader: {' '.join(str(error).split())}", *found), None
+        return (f"loader: {line_of(error)}", *found), None
 
 
 if __name__ == "__main__":

@@ -41,8 +41,10 @@ Every package in the tree below exists.
 ```
 src/semantic_lab/
   config.py        the settings and config.load, the reader's DSN included
-  pg.py            opens every Postgres connection, with a timeout and an error with no credential
-  bolt.py          opens every Neo4j driver, with a timeout and an error with no credential
+  pg.py            opens every Postgres connection, the reader's read-only one included, with a
+                   timeout and an error with no credential
+  bolt.py          opens every Neo4j driver, with a timeout, no notifications from the server,
+                   no log line of the driver on stderr and an error with no credential
   probes.py        one probe per service
   redaction.py     one detail line for an exception, with no credential in it
   domain/          records.py (the row types), taxonomy.py (Taxonomy), ontology.py (Ontology),
@@ -50,7 +52,9 @@ src/semantic_lab/
                    the Neo4j targets), semantic.py (SemanticModel and the check of the Cube
                    targets), checks.py (mapping_problems, the three mapping checks in their
                    order), values.py (the JSON form of a value, shared by the tools and the stored
-                   answers), sample.py (first_orders), errors.py: standard library only
+                   answers), text.py (one line of a text, half of a surrogate pair, `dumps` and the
+                   mark of a hidden secret), sample.py (first_orders), errors.py: standard library
+                   only
   rdf/             taxonomy.py, ontology.py and mapping.py read the files into the domain's types,
                    shacl.py validates a graph against the shapes, export.py turns the rows into RDF
                    through the mapping, turtle.py reads Turtle files
@@ -63,17 +67,18 @@ src/semantic_lab/
                    cube/model/ into a SemanticModel) and token.py (the signed token Cube expects)
   graph/           query.py (read: Cypher in a read transaction with a timeout and a row limit,
                    after the refusal of CALL, LOAD, SHOW, TERMINATE and `\u`, and a query the
-                   timeout stopped said as `the query ran past <timeout> s`), statements.py (the
+                   timeout stopped said as `the query ran past <timeout> s`; a query's own fault
+                   is a `QueryError` and a failure of the server passes through), statements.py (the
                    Cypher texts, the ten constraints and the counts a load must hold), source.py
                    (the rows read back from Postgres) and project.py (the rebuild)
   agent/           model.py (the model interface: it is asked for its next tool call), loop.py (the
                    conversation, the step limit and the events), answer.py (the check of
-                   `final_answer`), prompt.py (the system text), trace.py (the events as strict
+                   `final_answer`, which reads a number written as text as the number and counts
+                   it for the trace), prompt.py (the system text), trace.py (the events as strict
                    JSON lines), ollama.py (the one provider, through Ollama's structured output),
                    profiles.py (the six sets of tools) and tools/, one module for each store:
                    taxonomy.py, cube.py, graph.py and sql.py, with base.py (the tool type, its two
-                   failures, the cut of a result and of a store's error text, and the check for
-                   half of a surrogate pair)
+                   failures, and the cut of a result and of a store's error text)
   commands/        smoke.py, seed.py, questions.py, ontology.py, graph.py, ask.py
 tests/             mirrors src/, plus guards/ (repository checks), support/ (scripted.py, a model
                    that replays a script, the baseline and the mutation tools) and stack.env
@@ -94,8 +99,13 @@ questions/         dev.toml (18 questions), heldout.toml (9), expected/, one JSO
 the same seed gives the same rows.
 
 A tool receives its connection from the command, cuts its result at 200 rows or 6,000
-characters, whichever comes first, and says so in the result. `agent/` imports `domain/`,
-`graph/` and `semantic/` only, and the command opens every connection and passes it in.
+characters, whichever comes first, and says so in the result. The largest number a result shows
+and an answer may hold is the largest float, `LARGEST_NUMBER` in `domain/values.py`, and a result
+gives a larger one as the text of its digits. `agent/` imports `domain/`,
+`graph/` and `semantic/` only, and the command opens every connection and passes it in. A model can
+end its own Postgres connection with `pg_terminate_backend`, and the run then ends as
+`service_error`, as it does for any lost connection. The memory one huge cell takes is not bounded,
+because the driver loads a value whole before the tool can cut it.
 
 ## When the generator changes
 

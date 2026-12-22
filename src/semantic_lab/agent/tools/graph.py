@@ -8,7 +8,7 @@ tool has.
 from collections.abc import Mapping
 
 import neo4j
-from neo4j.exceptions import BrokenRecordError, DriverError
+from neo4j.exceptions import DriverError, Neo4jError
 
 from semantic_lab.agent.model import ToolSpec
 from semantic_lab.agent.tools.base import (
@@ -19,7 +19,6 @@ from semantic_lab.agent.tools.base import (
     ToolResult,
     check_names,
     cut_error,
-    holds_surrogate,
     table,
     text,
 )
@@ -31,6 +30,7 @@ from semantic_lab.domain.graph import (
     GraphSchema,
     NodeType,
 )
+from semantic_lab.domain.text import holds_surrogate
 from semantic_lab.graph.query import QueryError, read
 
 SCHEMA = ToolSpec(
@@ -115,13 +115,11 @@ def _query(driver: neo4j.Driver, arguments: Mapping[str, object]) -> ToolResult:
         result = read(driver, cypher, limit=MAX_ROWS)
     except QueryError as error:
         raise ToolError(cut_error(str(error))) from None
-    except BrokenRecordError:  # the server is fine: a date past the years the driver holds
-        raise ToolError(
-            "a value in the result cannot be read, such as a date before year 1 or after 9999"
-        ) from None
     except DriverError as error:
         # The driver's message can quote the address and the credential in it.
         raise ServiceFailure("neo4j", type(error).__name__) from None
+    except Neo4jError as error:  # a query's own fault is a QueryError, so this is the server's
+        raise ServiceFailure("neo4j", f"{type(error).__name__}: {error.code}") from None
     except RecursionError:  # the driver unpacks a value inside a value one call at a time
         raise ToolError("a value in the result holds lists or maps nested too deep") from None
     return table(result.columns, result.rows, more=result.more)

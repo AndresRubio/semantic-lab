@@ -14,6 +14,7 @@ from semantic_lab import bolt, config, pg
 from semantic_lab.domain import graph as graph_domain
 from semantic_lab.domain.errors import MappingError, ModelError, OntologyError, TaxonomyError
 from semantic_lab.domain.checks import mapping_problems
+from semantic_lab.domain.text import line_of
 from semantic_lab.graph import project, source
 from semantic_lab.rdf.mapping import load_mapping
 from semantic_lab.rdf.ontology import ontology_graph, ontology_of
@@ -40,26 +41,26 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     try:
         taxonomy = load_taxonomy(args.ontology_dir / "taxonomy")
     except TaxonomyError as error:
-        err.write(f"taxonomy: {_one_line(error)}\n")
+        err.write(f"taxonomy: {line_of(error)}\n")
         return 1
     try:
         ontology = ontology_of(ontology_graph(args.ontology_dir / "ontology.ttl"))
     except OntologyError as error:
-        err.write(f"ontology: {_one_line(error)}\n")
+        err.write(f"ontology: {line_of(error)}\n")
         return 1
     try:
         mapping = load_mapping(args.ontology_dir / "mapping.yaml")
     except MappingError as error:
-        err.write(f"mapping: {_one_line(error)}\n")
+        err.write(f"mapping: {line_of(error)}\n")
         return 1
     try:
         model = load_model(args.cube_dir)
     except ModelError as error:
-        err.write(f"cube model: {_one_line(error)}\n")
+        err.write(f"cube model: {line_of(error)}\n")
         return 1
     found = mapping_problems(mapping, ontology, taxonomy, model)
     if found:
-        err.write(f"mapping: {_one_line(found[0])}\n")
+        err.write(f"mapping: {line_of(found[0])}\n")
         return 1
     schema = graph_domain.graph_schema(mapping, ontology)
 
@@ -98,10 +99,6 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     for name in sorted(counts.relationships):
         out.write(f"{name}  {counts.relationships[name]}\n")
     return 0
-
-
-def _one_line(text: object) -> str:
-    return " ".join(str(text).split())
 
 
 if __name__ == "__main__":

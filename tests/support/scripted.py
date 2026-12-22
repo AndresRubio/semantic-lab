@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from semantic_lab.agent.model import Call, Reply, ToolSpec, Turn
-from semantic_lab.agent.tools.base import dumps
+from semantic_lab.domain.text import dumps
 
 
 @dataclass
