@@ -898,6 +898,18 @@ def test_a_secret_in_the_question_the_detail_and_the_answer_is_blanked_everywher
     assert events[0]["question"] == "What is ***?"
 
 
+def test_a_secret_of_digits_in_the_answer_is_blanked_before_it_is_read_as_a_number() -> None:
+    secret = "12345678"
+    reply = call("final_answer", rows=[[secret, f" {secret} "]], explanation=f"{secret} rows")
+
+    outcome, events, _ = go([reply], Fake("cube_meta"), secrets=[secret])
+
+    assert outcome.rows == [["***", " *** "]]
+    assert events[-1]["rows"] == outcome.rows
+    assert events[1]["read_from_text"] == 0
+    assert secret not in json.dumps(events)
+
+
 def test_a_secret_in_the_detail_of_a_failure_is_blanked_in_the_run() -> None:
     outcome, _, _ = go(
         [ModelFailure("refused hunter2")], Fake("cube_meta"), secrets=["hunter2"]

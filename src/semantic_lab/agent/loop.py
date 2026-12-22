@@ -202,7 +202,7 @@ class _Session:
         try:
             tool = self.resolve(call)
             if tool is None:
-                accepted = answer.check(self.final_arguments(call), self.width)
+                accepted = answer.check(self.final_arguments(call), self.width, self.hide)
                 return _Attempt(rows=len(accepted.rows), answer=accepted)
         except ToolError as error:
             return self.refused(error)
@@ -276,7 +276,7 @@ class _Session:
         text: str | None = None,
     ) -> Run:
         seconds = self.clock() - self.started
-        rows = None if accepted is None else accepted.rows
+        rows = None if accepted is None else accepted.rows  # its texts are blanked already
         explanation = None if accepted is None else accepted.explanation
         self.send(
             trace.end(
@@ -292,8 +292,8 @@ class _Session:
         return Run(
             outcome=outcome,
             detail=self.hide(detail),
-            rows=None if rows is None else [[blanked(v, self.secrets) for v in row] for row in rows],
-            explanation=None if explanation is None else self.hide(explanation),
+            rows=rows,
+            explanation=explanation,
             steps=self.steps,
             seconds=seconds,
         )

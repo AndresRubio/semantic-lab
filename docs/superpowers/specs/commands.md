@@ -170,7 +170,8 @@ transaction does not keep from the password hashes and the server's files. Postg
   a trace holds the size of each tool result, never the rows a tool returned, and no credential.
   A value of the final answer that is a number written as text, such as `"96"`, is read as that
   number, and the `call` line of that `final_answer` counts such values in `read_from_text`,
-  which is null for every other call. The command
+  which is null for every other call. A text that holds a secret is blanked first, so it is
+  shown with `***` and read as no number. The command
   leaves the model in Ollama's memory until Ollama's own keep-alive ends. It exits 0 for an
   answer and 1 for every other outcome, for a store, a file or Ollama that fails before the run
   with one line on stderr, for an exception no tool or model expected and for an interrupt, and

@@ -463,6 +463,33 @@ def test_a_number_with_more_digits_than_python_reads_is_a_tool_error() -> None:
     assert connection.events[-1] == "rollback"
 
 
+def test_a_text_the_driver_cannot_decode_is_a_tool_error() -> None:
+    connection = FakeConnection()
+    connection.fetch_error = UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "unexpected end of data")
+
+    assert refusal_of(connection) == UNREADABLE
+
+
+@pytest.mark.parametrize("kind", [ValueError, RecursionError])
+@pytest.mark.parametrize("name", ["shown", "dumps"])
+def test_a_fault_of_the_tools_own_code_on_a_row_gets_out_as_it_is(
+    name: str, kind: type[Exception], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bug = kind("a bug")
+
+    def broken(value: object) -> object:
+        raise bug
+
+    monkeypatch.setattr(sql_tools, name, broken)
+    connection = FakeConnection([(1,)])
+
+    with pytest.raises(kind) as caught:
+        run(connection)
+
+    assert caught.value is bug
+    assert connection.events[-1] == "rollback"
+
+
 def test_a_value_nested_too_deep_is_a_tool_error() -> None:
     connection = FakeConnection()
     connection.fetch_error = RecursionError("maximum recursion depth exceeded")

@@ -8,7 +8,7 @@ many were. No stored answer holds such a text, so this cannot make a right answe
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -51,12 +51,18 @@ def is_number_text(text: str) -> bool:
     return NUMBER_TEXT.fullmatch(text.strip()) is not None
 
 
-def check(arguments: Mapping[str, object], width: int | None) -> Answer:
+def check(
+    arguments: Mapping[str, object],
+    width: int | None,
+    hide: Callable[[str], str] = lambda text: text,
+) -> Answer:
     """The answer `arguments` hold, or a ToolError that says what to change.
 
     `width` is the number of columns the question names, or None when it names none, and then
     any one width passes. No rows is accepted as given: only the scorer judges an empty answer.
-    A text that is a number written out becomes that number.
+    A text that is a number written out becomes that number. `hide` blanks the secrets in a
+    text, and every text of the answer goes through it before anything reads it: a secret of
+    digits read as a number would be blanked nowhere.
     """
     rows = arguments.get("rows")
     if not isinstance(rows, list):
@@ -70,9 +76,11 @@ def check(arguments: Mapping[str, object], width: int | None) -> Answer:
     for row in rows:
         values: list[object] = []
         for value in row:
-            if isinstance(value, str) and is_number_text(value):
-                value = _number_of(value.strip())
-                read_from_text += 1
+            if isinstance(value, str):
+                value = hide(value)
+                if is_number_text(value):
+                    value = _number_of(value.strip())
+                    read_from_text += 1
             _check_value(value)
             values.append(value)
         checked.append(values)
@@ -84,7 +92,7 @@ def check(arguments: Mapping[str, object], width: int | None) -> Answer:
     explanation = arguments.get("explanation")
     if not isinstance(explanation, str):
         raise ToolError("explanation must be a text")
-    return Answer(rows=checked, explanation=explanation, read_from_text=read_from_text)
+    return Answer(rows=checked, explanation=hide(explanation), read_from_text=read_from_text)
 
 
 def _number_of(text: str) -> int | float:

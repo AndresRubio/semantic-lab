@@ -88,7 +88,9 @@ first.
 A `noqa` or `type: ignore` names its code and says why. A bare one hides whatever the tool
 reports next on that line, and `RUF100` and `warn_unused_ignores` flag the ones that
 stopped being needed. `tests/guards/test_waivers.py` holds the rule: it refuses a waiver with no
-code, or with no reason in a second comment after the code.
+code, or with no reason in a second comment after the code. It refuses the file comments
+`# mypy: ignore-errors` and `# mypy: disable-error-code=...` whatever follows them: mypy reads
+the rest of such a line as more options, so it has no place for a reason. Waive on the line.
 
 ## Dependencies and style
 

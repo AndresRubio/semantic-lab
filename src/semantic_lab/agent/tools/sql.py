@@ -112,7 +112,7 @@ def read(
             columns = tuple(column.name for column in cursor.description or ())
             while True:
                 limit()
-                fetched = cursor.fetchmany(1)
+                fetched = _fetch(cursor)
                 if not fetched:
                     break
                 row = [shown(value) for value in fetched[0]]
@@ -131,6 +131,17 @@ def read(
         if isinstance(error, errors.QueryCanceled) and left() <= 0:
             raise ToolError(ran_past) from None
         raise ToolError(_detail(error)) from None
+    finally:
+        _roll_back(connection)
+    return Rows(columns, rows, more)
+
+
+def _fetch(cursor: psycopg.ServerCursor[Any]) -> list[Any]:
+    """The next row of `cursor` in a list, which is empty past the last row. A value the driver
+    cannot read is a `ToolError`. Only the driver runs under these handlers, so the same exception
+    from the code of this module gets out as the bug it is."""
+    try:
+        return cursor.fetchmany(1)
     except RecursionError:  # a value inside a value, which the driver cannot walk
         raise ToolError("a value in the result holds lists or maps nested too deep") from None
     # json.loads, which the driver reads json with, refuses a long integer, and a query that
@@ -140,9 +151,6 @@ def read(
             "a value in the result cannot be read; if it is a json number of more than 4,300 "
             "digits, cast it to text"
         ) from None
-    finally:
-        _roll_back(connection)
-    return Rows(columns, rows, more)
 
 
 def check_connection(connection: psycopg.Connection[Any]) -> None:

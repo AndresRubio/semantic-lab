@@ -95,6 +95,17 @@ def test_a_number_written_as_text_is_read_as_the_number_and_counted(
     assert type(result.rows[0][1]) is type(number)
 
 
+def test_each_text_goes_through_hide_before_it_is_read_as_a_number() -> None:
+    def hide(text: str) -> str:
+        return text.replace("12345678", "***")
+
+    arguments = {"rows": [["12345678", "96"]], "explanation": "12345678"}
+
+    result = answer.check(arguments, None, hide)
+
+    assert result == Answer(rows=[["***", 96]], explanation="***", read_from_text=1)
+
+
 def test_every_cell_read_from_a_text_is_counted_and_no_other() -> None:
     rows = [["2025-Q1", "1", 2, "3.5"], ["2025-Q2", 4, None, " 5 "]]
 
