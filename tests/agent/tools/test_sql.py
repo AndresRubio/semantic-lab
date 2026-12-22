@@ -165,7 +165,7 @@ class FakeConnection:
 
 def run(connection: FakeConnection, statement: str = "select 1", **keywords: Any) -> Rows:
     keywords.setdefault("clock", connection.clock)
-    return read(connection, statement, **keywords)  # type: ignore[arg-type]
+    return read(connection, statement, **keywords)  # type: ignore[arg-type]  # the fake has the parts read uses
 
 
 def refusal_of(connection: FakeConnection, statement: str = "select 1", **keywords: Any) -> str:
@@ -520,7 +520,7 @@ class FakeRead:
 
 def query_tool(fake: FakeRead, monkeypatch: pytest.MonkeyPatch) -> Tool:
     monkeypatch.setattr(sql_tools, "read", fake)
-    return sql_tools.tools(object(), "create table t (n integer);")[1]  # type: ignore[arg-type]
+    return sql_tools.tools(object(), "create table t (n integer);")[1]  # type: ignore[arg-type]  # read is faked, so no connection is used
 
 
 def test_the_two_specs_are_the_ones_of_the_design() -> None:
@@ -539,7 +539,7 @@ def test_the_two_specs_are_the_ones_of_the_design() -> None:
 
 
 def test_sql_schema_returns_the_text_it_was_given_with_no_rows() -> None:
-    tool = sql_tools.tools(object(), "create table t (n integer);")[0]  # type: ignore[arg-type]
+    tool = sql_tools.tools(object(), "create table t (n integer);")[0]  # type: ignore[arg-type]  # sql_schema runs no query, so no connection is used
 
     result = tool.run({})
 
@@ -549,7 +549,7 @@ def test_sql_schema_returns_the_text_it_was_given_with_no_rows() -> None:
 
 
 def test_sql_schema_takes_no_argument() -> None:
-    tool = sql_tools.tools(object(), "x")[0]  # type: ignore[arg-type]
+    tool = sql_tools.tools(object(), "x")[0]  # type: ignore[arg-type]  # sql_schema runs no query, so no connection is used
 
     with pytest.raises(ToolError, match="sql_schema has no argument sql; it takes no arguments"):
         tool.run({"sql": "select 1"})

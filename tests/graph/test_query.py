@@ -86,7 +86,7 @@ def test_a_value_the_driver_could_not_read_is_said_plainly_with_no_class_name(va
 
 
 def test_a_record_the_driver_could_not_read_is_said_the_same_way() -> None:
-    driver: neo4j.Driver = _FailingDriver(BrokenRecordError("Record contains broken data"))  # type: ignore[assignment]
+    driver = _failing_driver(BrokenRecordError("Record contains broken data"))
 
     with pytest.raises(query.QueryError) as raised:
         query.read(driver, "RETURN date({year: 10000}) AS d")
@@ -259,7 +259,7 @@ def test_a_show_or_terminate_in_a_text_with_a_call_gives_the_call_reason() -> No
 
 
 def test_read_refuses_show_and_terminate_before_it_opens_a_session() -> None:
-    driver: neo4j.Driver = _NoDriver()  # type: ignore[assignment]
+    driver = _no_driver()
 
     for cypher, reason in (
         ("SHOW USERS YIELD user RETURN user", SHOW_REASON),
@@ -291,6 +291,10 @@ class _NoDriver:
         raise AssertionError("a refused query opened a session")
 
 
+def _no_driver() -> neo4j.Driver:
+    return _NoDriver()  # type: ignore[return-value]  # read only ever asks a driver for a session
+
+
 @pytest.mark.parametrize(
     ("cypher", "reason"),
     [
@@ -300,7 +304,7 @@ class _NoDriver:
     ],
 )
 def test_read_raises_the_reason_before_it_opens_a_session(cypher: str, reason: str) -> None:
-    driver: neo4j.Driver = _NoDriver()  # type: ignore[assignment]
+    driver = _no_driver()
 
     with pytest.raises(query.QueryError) as raised:
         query.read(driver, cypher)
@@ -339,6 +343,10 @@ class _FailingDriver:
         return _FailingSession(self.error)
 
 
+def _failing_driver(error: Exception) -> neo4j.Driver:
+    return _FailingDriver(error)  # type: ignore[return-value]  # read only ever asks a driver for a session
+
+
 RETRY_TEXT = (
     "The transaction has been terminated. Retry your operation in a new transaction, and you "
     "should see a successful result. The transaction has not completed within the timeout."
@@ -350,7 +358,7 @@ def test_a_query_the_timeout_stopped_says_how_long_it_ran_and_not_to_retry() -> 
         code="Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration",
         message=RETRY_TEXT,
     )
-    driver: neo4j.Driver = _FailingDriver(error)  # type: ignore[assignment]
+    driver = _failing_driver(error)
 
     with pytest.raises(query.QueryError) as raised:
         query.read(driver, "RETURN 1", timeout=2.5)
@@ -362,7 +370,7 @@ def test_another_refusal_of_the_server_keeps_its_class_and_first_line() -> None:
     error = Neo4jError._hydrate_neo4j(
         code="Neo.ClientError.Statement.SyntaxError", message="Invalid input 'X'\nat line 1"
     )
-    driver: neo4j.Driver = _FailingDriver(error)  # type: ignore[assignment]
+    driver = _failing_driver(error)
 
     with pytest.raises(query.QueryError) as raised:
         query.read(driver, "X")
@@ -388,7 +396,7 @@ def test_a_failure_of_the_server_passes_through_as_the_driver_raised_it(
     code: str, name: str
 ) -> None:
     error = Neo4jError._hydrate_neo4j(code=code, message="a syntax error, says the text")
-    driver: neo4j.Driver = _FailingDriver(error)  # type: ignore[assignment]
+    driver = _failing_driver(error)
 
     with pytest.raises(Neo4jError) as raised:
         query.read(driver, "RETURN 1")
@@ -413,7 +421,7 @@ def test_a_failure_of_the_server_passes_through_as_the_driver_raised_it(
 )
 def test_what_another_query_would_not_meet_is_a_query_error(code: str) -> None:
     error = Neo4jError._hydrate_neo4j(code=code, message="the database is unavailable")
-    driver: neo4j.Driver = _FailingDriver(error)  # type: ignore[assignment]
+    driver = _failing_driver(error)
 
     with pytest.raises(query.QueryError) as raised:
         query.read(driver, "RETURN 1")

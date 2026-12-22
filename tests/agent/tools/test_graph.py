@@ -47,7 +47,7 @@ class FakeRead:
 
 def query_tool(schema: GraphSchema, fake: FakeRead, monkeypatch: pytest.MonkeyPatch) -> Tool:
     monkeypatch.setattr(graph_tools, "read", fake)
-    return graph_tools.tools(object(), schema)[1]  # type: ignore[arg-type]
+    return graph_tools.tools(object(), schema)[1]  # type: ignore[arg-type]  # read is faked, so no driver is used
 
 
 def test_describe_holds_each_of_the_eight_lines(schema: GraphSchema) -> None:
@@ -87,7 +87,7 @@ def test_describe_of_the_repositorys_schema_is_under_the_limit_of_a_result(
 
 
 def test_graph_schema_returns_the_description_with_no_rows(schema: GraphSchema) -> None:
-    tool = graph_tools.tools(object(), schema)[0]  # type: ignore[arg-type]
+    tool = graph_tools.tools(object(), schema)[0]  # type: ignore[arg-type]  # graph_schema runs no query, so no driver is used
 
     result = tool.run({})
 
@@ -97,7 +97,7 @@ def test_graph_schema_returns_the_description_with_no_rows(schema: GraphSchema) 
 
 
 def test_graph_schema_takes_no_argument(schema: GraphSchema) -> None:
-    tool = graph_tools.tools(object(), schema)[0]  # type: ignore[arg-type]
+    tool = graph_tools.tools(object(), schema)[0]  # type: ignore[arg-type]  # graph_schema runs no query, so no driver is used
 
     with pytest.raises(ToolError, match="graph_schema has no argument cypher; it takes no arguments"):
         tool.run({"cypher": "RETURN 1"})

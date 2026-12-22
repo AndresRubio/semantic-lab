@@ -171,7 +171,9 @@ def test_a_bool_stays_a_bool_and_is_no_number_to_check() -> None:
 def test_a_negative_zero_stays_as_given() -> None:
     result = answer.check({"rows": [[-0.0]], "explanation": "x"}, 1)
 
-    assert math.copysign(1.0, result.rows[0][0]) == -1.0  # type: ignore[arg-type]
+    value = result.rows[0][0]
+    assert isinstance(value, float)
+    assert math.copysign(1.0, value) == -1.0
 
 
 @pytest.mark.parametrize("text", ["96", " 96 ", "-3.5", "2382767.28", "+5", "007", "0", "-0", "\t7\n"])
