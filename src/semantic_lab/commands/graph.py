@@ -7,18 +7,18 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TextIO
 
-import psycopg
 from neo4j.exceptions import DriverError, Neo4jError
 
-from semantic_lab import bolt, config, pg
-from semantic_lab.domain import graph as graph_domain
-from semantic_lab.domain.errors import MappingError, ModelError, OntologyError, TaxonomyError
+from semantic_lab import bolt
+from semantic_lab.commands import resources
+from semantic_lab.commands.resources import Refused
 from semantic_lab.domain.checks import mapping_problems
+from semantic_lab.domain.errors import ModelError
+from semantic_lab.domain.graph import GraphSchema, graph_schema
+from semantic_lab.domain.taxonomy import Taxonomy
 from semantic_lab.domain.text import line_of
 from semantic_lab.graph import project, source
-from semantic_lab.rdf.mapping import load_mapping
-from semantic_lab.rdf.ontology import ontology_graph, ontology_of
-from semantic_lab.rdf.taxonomy import load_taxonomy
+from semantic_lab.graph.statements import Expected
 from semantic_lab.semantic.model import load_model
 
 
@@ -34,71 +34,47 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     )
     args = parser.parse_args(argv)
     try:
-        settings = config.load(env)
-    except config.MissingSetting as missing:
-        err.write(f"missing setting: {missing.name}\n")
-        return 2
-    try:
-        taxonomy = load_taxonomy(args.ontology_dir / "taxonomy")
-    except TaxonomyError as error:
-        err.write(f"taxonomy: {line_of(error)}\n")
-        return 1
-    try:
-        ontology = ontology_of(ontology_graph(args.ontology_dir / "ontology.ttl"))
-    except OntologyError as error:
-        err.write(f"ontology: {line_of(error)}\n")
-        return 1
-    try:
-        mapping = load_mapping(args.ontology_dir / "mapping.yaml")
-    except MappingError as error:
-        err.write(f"mapping: {line_of(error)}\n")
-        return 1
-    try:
-        model = load_model(args.cube_dir)
-    except ModelError as error:
-        err.write(f"cube model: {line_of(error)}\n")
-        return 1
-    found = mapping_problems(mapping, ontology, taxonomy, model)
-    if found:
-        err.write(f"mapping: {line_of(found[0])}\n")
-        return 1
-    schema = graph_domain.graph_schema(mapping, ontology)
-
-    dsn = settings.postgres_dsn
-    try:
-        connection = pg.connect(dsn)
-    except pg.ConnectError as error:
-        err.write(f"postgres: {error}\n")
-        return 1
-    try:
-        with connection:
-            connection.read_only = True
-            dataset = source.read_dataset(connection)
-    except psycopg.Error as error:
-        err.write(f"postgres: {pg.detail(error, dsn)}\n")
-        return 1
-
-    password = settings.neo4j_password
-    try:
-        driver = bolt.connect(settings.neo4j_uri, settings.neo4j_user, password)
-    except bolt.ConnectError as error:
-        err.write(f"neo4j: {error}\n")
-        return 1
-    try:
-        counts = project.rebuild(driver, schema, taxonomy, dataset)
-    except project.ProjectionError as error:
-        err.write(f"graph: {error}\n")
-        return 1
-    except (Neo4jError, DriverError) as error:
-        err.write(f"graph: {bolt.detail(error, password)}\n")
-        return 1
-    finally:
-        driver.close()
+        counts = _rebuild(args.ontology_dir, args.cube_dir, env)
+    except Refused as refused:
+        err.write(f"{refused}\n")
+        return refused.code
     for name in sorted(counts.nodes):
         out.write(f"{name}  {counts.nodes[name]}\n")
     for name in sorted(counts.relationships):
         out.write(f"{name}  {counts.relationships[name]}\n")
     return 0
+
+
+def _rebuild(ontology_dir: Path, cube_dir: Path, env: Mapping[str, str]) -> Expected:
+    """The counts of the graph after the rebuild. The files are read and checked first, so a
+    broken one ends the command before any store is asked."""
+    settings = resources.settings(env)
+    taxonomy = resources.taxonomy(ontology_dir / "taxonomy")
+    schema = _checked_schema(ontology_dir, cube_dir, taxonomy)
+    with resources.postgres(settings.postgres_dsn) as connection:
+        connection.read_only = True
+        dataset = source.read_dataset(connection)
+    with resources.graph_driver(settings) as driver:
+        try:
+            return project.rebuild(driver, schema, taxonomy, dataset)
+        except project.ProjectionError as error:
+            raise Refused(f"graph: {error}") from None
+        except (Neo4jError, DriverError) as error:
+            raise Refused(f"graph: {bolt.detail(error, settings.neo4j_password)}") from None
+
+
+def _checked_schema(ontology_dir: Path, cube_dir: Path, taxonomy: Taxonomy) -> GraphSchema:
+    """What the mapping says the graph holds, once the mapping has no problem."""
+    ontology = resources.ontology(ontology_dir / "ontology.ttl")
+    mapping = resources.mapping(ontology_dir / "mapping.yaml")
+    try:
+        model = load_model(cube_dir)
+    except ModelError as error:
+        raise Refused(f"cube model: {line_of(error)}") from None
+    found = mapping_problems(mapping, ontology, taxonomy, model)
+    if found:
+        raise Refused(f"mapping: {line_of(found[0])}")
+    return graph_schema(mapping, ontology)
 
 
 if __name__ == "__main__":

@@ -45,13 +45,13 @@ target-version = "py313"
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "W", "B", "C901", "PLR0915", "RUF100"]
 
-# Both limits are the worst value in the code on 2026-12-22, so no function may grow past the
+# Both limits are the worst value in the code on 2026-12-23, so no function may grow past the
 # worst one. Lower them when the worst function is split. Ruff's defaults are 10 and 50.
 [tool.ruff.lint.mccabe]
-max-complexity = 15
+max-complexity = 14
 
 [tool.ruff.lint.pylint]
-max-statements = 56
+max-statements = 45
 
 [tool.mypy]
 files = ["src", "tests"]

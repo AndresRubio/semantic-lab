@@ -5,6 +5,7 @@ from pathlib import Path
 
 import psycopg
 
+from semantic_lab import pg
 from semantic_lab.commands import seed
 from tests.support import envfile
 
@@ -118,7 +119,7 @@ def test_a_reader_the_rebuild_refuses_is_one_reader_line(monkeypatch) -> None:
     def refuse(*args: object) -> dict[str, int]:
         raise seed.load.ReaderError("the reader is the connection's own user")
 
-    monkeypatch.setattr(seed.pg, "connect", lambda dsn: FakeConnection())
+    monkeypatch.setattr(pg, "connect", lambda dsn: FakeConnection())
     monkeypatch.setattr(seed.load, "rebuild", refuse)
     out, err = io.StringIO(), io.StringIO()
     assert seed.main([], down_env(), out, err) == 1
@@ -130,7 +131,7 @@ def test_an_error_that_quotes_either_password_is_blanked(monkeypatch) -> None:
     def fail(*args: object) -> dict[str, int]:
         raise psycopg.errors.SyntaxError(f"near {PASSWORD} and {READER_PASSWORD}")
 
-    monkeypatch.setattr(seed.pg, "connect", lambda dsn: FakeConnection())
+    monkeypatch.setattr(pg, "connect", lambda dsn: FakeConnection())
     monkeypatch.setattr(seed.load, "rebuild", fail)
     out, err = io.StringIO(), io.StringIO()
     assert seed.main([], down_env(), out, err) == 1
@@ -139,9 +140,9 @@ def test_an_error_that_quotes_either_password_is_blanked(monkeypatch) -> None:
 
 def test_a_connect_error_that_quotes_the_reader_password_is_blanked(monkeypatch) -> None:
     def fail(dsn: str) -> None:
-        raise seed.pg.ConnectError(f"refused for {READER_PASSWORD}")
+        raise pg.ConnectError(f"refused for {READER_PASSWORD}")
 
-    monkeypatch.setattr(seed.pg, "connect", fail)
+    monkeypatch.setattr(pg, "connect", fail)
     out, err = io.StringIO(), io.StringIO()
     assert seed.main([], down_env(), out, err) == 1
     assert err.getvalue() == "postgres: refused for ***\n"
@@ -159,7 +160,7 @@ def test_a_programming_error_in_the_rebuild_is_reported_as_itself(monkeypatch) -
     def fail(*args: object) -> dict[str, int]:
         raise psycopg.errors.UndefinedTable("relation \"concept\" does not exist")
 
-    monkeypatch.setattr(seed.pg, "connect", lambda dsn: FakeConnection())
+    monkeypatch.setattr(pg, "connect", lambda dsn: FakeConnection())
     monkeypatch.setattr(seed.load, "rebuild", fail)
     out, err = io.StringIO(), io.StringIO()
     assert seed.main([], down_env(), out, err) == 1

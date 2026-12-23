@@ -8,27 +8,26 @@ from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 from urllib.parse import quote, urlsplit
 
 import httpx
+import psycopg
 
-from semantic_lab import bolt, config, pg, redaction
+from semantic_lab import config, pg, redaction
 from semantic_lab.agent import answer, loop, ollama, profiles, trace
+from semantic_lab.agent.loop import Run
 from semantic_lab.agent.ollama import Ollama
 from semantic_lab.agent.profiles import PROFILES, Stores
 from semantic_lab.agent.tools import sql as sql_tools
-from semantic_lab.agent.tools.base import ServiceFailure, one_line
+from semantic_lab.agent.tools.base import ServiceFailure, Tool, one_line
 from semantic_lab.agent.trace import Event
-from semantic_lab.domain.errors import MappingError, OntologyError, TaxonomyError
-from semantic_lab.domain.graph import graph_schema
+from semantic_lab.commands import resources
+from semantic_lab.commands.resources import Refused
+from semantic_lab.domain.errors import MappingError
+from semantic_lab.domain.graph import GraphSchema, graph_schema
 from semantic_lab.domain.text import dumps, escaped, line_of
-from semantic_lab.rdf.mapping import load_mapping
-from semantic_lab.rdf.ontology import ontology_graph, ontology_of
-from semantic_lab.rdf.taxonomy import load_taxonomy
 from semantic_lab.seed import load
-from semantic_lab.semantic import client
-from semantic_lab.semantic.client import Cube
 
 TRACES = Path("traces")
 ARGUMENT_CHARS = 200
@@ -37,22 +36,13 @@ ARGUMENT_CHARS = 200
 MIN_SECRET_CHARS = 8
 
 
-class _Refused(Exception):
-    """A store or a file the profile needs that cannot be used, as the one line to print. `code`
-    is what the command exits with: 2 when a setting is what is wrong."""
-
-    def __init__(self, line: str, code: int = 1) -> None:
-        super().__init__(line)
-        self.code = code
-
-
 def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) -> int:
     args = _parser().parse_args(argv)
     try:
-        settings = config.load(env)
-    except config.MissingSetting as missing:
-        err.write(f"missing setting: {missing.name}\n")
-        return 2
+        settings = resources.settings(env)
+    except Refused as refused:
+        err.write(f"{refused}\n")
+        return refused.code
     short = short_secret(settings)
     if short is not None:
         err.write(
@@ -69,14 +59,10 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     try:
         with ExitStack() as stack:
             try:
-                stores = _open(args.profile, args.ontology_dir, settings, stack)
-                tools = profiles.build(args.profile, stores)
-            except _Refused as refused:
+                tools = _tools(args.profile, args.ontology_dir, settings, stack)
+            except Refused as refused:
                 err.write(f"{_printable(redaction.blanked(str(refused), hidden))}\n")
                 return refused.code
-            except ServiceFailure as failure:
-                err.write(f"{_printable(redaction.blanked(str(failure), hidden))}\n")
-                return 1
             model = Ollama(
                 http=stack.enter_context(httpx.Client(timeout=ollama.HTTP_TIMEOUT_SECONDS)),
                 url=settings.ollama_url,
@@ -120,6 +106,11 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
         if opened is not None:
             out.write(f"trace: {opened}\n")
         return 1
+    return _report(run, path, out, err)
+
+
+def _report(run: Run, path: Path, out: TextIO, err: TextIO) -> int:
+    """Print how the run ended and where its trace is, and give the exit code."""
     if run.outcome != "answered":
         err.write(f"{run.outcome}: {_printable(run.detail)}\n")
         out.write(f"trace: {path}\n")
@@ -170,49 +161,37 @@ def _written_password(dsn: str) -> str:
         return ""
 
 
+def _tools(
+    profile: str, directory: Path, settings: config.Settings, stack: ExitStack
+) -> tuple[Tool, ...]:
+    """The tools of the profile over the stores it needs. Building one can ask its store."""
+    stores = _open(profile, directory, settings, stack)
+    try:
+        return profiles.build(profile, stores)
+    except ServiceFailure as failure:
+        raise Refused(str(failure)) from None
+
+
 def _open(profile: str, directory: Path, settings: config.Settings, stack: ExitStack) -> Stores:
     """The stores of the profile's groups, each opened once and closed by `stack`. The files are
     read first, so a broken file ends the command before any service is asked."""
     groups = PROFILES[profile]
     taxonomy = None
     if "taxonomy" in groups:
-        try:
-            taxonomy = load_taxonomy(directory / "taxonomy")
-        except TaxonomyError as error:
-            raise _Refused(f"taxonomy: {line_of(error)}") from None
+        taxonomy = resources.taxonomy(directory / "taxonomy")
     schema = None
     if "graph" in groups:
-        try:
-            ontology = ontology_of(ontology_graph(directory / "ontology.ttl"))
-        except OntologyError as error:
-            raise _Refused(f"ontology: {line_of(error)}") from None
-        try:
-            schema = graph_schema(load_mapping(directory / "mapping.yaml"), ontology)
-        except MappingError as error:
-            raise _Refused(f"mapping: {line_of(error)}") from None
+        schema = _graph_schema(directory)
     cube = None
     if "cube" in groups:
-        http = stack.enter_context(httpx.Client(timeout=client.HTTP_TIMEOUT_SECONDS))
-        cube = Cube(http, settings.cube_url, settings.cube_secret)
+        cube = stack.enter_context(resources.cube(settings))
     driver = None
     if "graph" in groups:
-        try:
-            driver = bolt.connect(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
-        except bolt.ConnectError as error:
-            raise _Refused(f"neo4j: {error}") from None
-        stack.callback(driver.close)
+        driver = stack.enter_context(resources.graph_driver(settings))
     connection = None
     tables = None
     if "sql" in groups:
-        try:
-            connection = pg.connect_reader(settings.postgres_reader_dsn)
-        except pg.ConnectError as error:
-            raise _Refused(f"postgres: {error}") from None
-        stack.callback(connection.close)
-        try:
-            sql_tools.check_connection(connection)
-        except ServiceFailure as failure:  # no query may run as the role the setting names
-            raise _Refused(str(failure), code=2) from None
+        connection = _open_reader(settings.postgres_reader_dsn, stack)
         tables = load.tables_sql()
     return Stores(
         taxonomy=taxonomy,
@@ -222,6 +201,31 @@ def _open(profile: str, directory: Path, settings: config.Settings, stack: ExitS
         connection=connection,
         sql_schema=tables,
     )
+
+
+def _graph_schema(directory: Path) -> GraphSchema:
+    ontology = resources.ontology(directory / "ontology.ttl")
+    mapping = resources.mapping(directory / "mapping.yaml")
+    try:
+        return graph_schema(mapping, ontology)
+    except MappingError as error:
+        raise Refused(f"mapping: {line_of(error)}") from None
+
+
+def _open_reader(dsn: str, stack: ExitStack) -> psycopg.Connection[Any]:
+    """The connection the SQL tool reads on, as the reader role, closed by `stack`. It is not
+    `resources.postgres`, which connects as the owner: the tool sorts the errors of its queries
+    itself, and only opening the connection can be refused here."""
+    try:
+        connection = pg.connect_reader(dsn)
+    except pg.ConnectError as error:
+        raise Refused(f"postgres: {error}") from None
+    stack.callback(connection.close)
+    try:
+        sql_tools.check_connection(connection)
+    except ServiceFailure as failure:  # no query may run as the role the setting names
+        raise Refused(str(failure), code=2) from None
+    return connection
 
 
 def _call_line(event: Event) -> str:

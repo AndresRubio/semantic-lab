@@ -4,9 +4,11 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
+from semantic_lab import bolt, pg
 from semantic_lab.commands import questions
 from semantic_lab.graph.query import Result as CypherResult
 from semantic_lab.semantic import client
@@ -92,7 +94,7 @@ def test_a_write_failure_is_reported_in_one_line(
     for name in questions.FILES:
         shutil.copy(ROOT / "questions" / name, tmp_path / name)
     (tmp_path / "expected").write_text("a file where the directory should be", encoding="utf-8")
-    monkeypatch.setattr(questions.pg, "connect", lambda dsn: FakeConnection())
+    monkeypatch.setattr(pg, "connect", lambda dsn: FakeConnection())
     monkeypatch.setattr(questions.reference, "run_sql", lambda connection, question: [[1]])
     out, err = io.StringIO(), io.StringIO()
 
@@ -155,7 +157,7 @@ def test_with_a_cypher_question_and_both_stores_down_postgres_fails_first(
 def test_neo4j_down_exits_1_with_one_line_and_no_password(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(questions.pg, "connect", lambda dsn: FakeConnection())
+    monkeypatch.setattr(pg, "connect", lambda dsn: FakeConnection())
     monkeypatch.setattr(questions.reference, "run_sql", lambda connection, question: [[1]])
     out, err = io.StringIO(), io.StringIO()
 
@@ -196,9 +198,9 @@ def test_a_driver_error_in_the_middle_of_the_run_is_one_neo4j_line_and_closes_th
     def lose_the_server(*args: object, **kwargs: object) -> Any:
         raise error
 
-    monkeypatch.setattr(questions.pg, "connect", lambda dsn: FakeConnection())
+    monkeypatch.setattr(pg, "connect", lambda dsn: FakeConnection())
     monkeypatch.setattr(questions.reference, "run_sql", lambda connection, question: [[1]])
-    monkeypatch.setattr(questions.bolt, "connect", lambda *args, **kwargs: driver)
+    monkeypatch.setattr(bolt, "connect", lambda *args, **kwargs: driver)
     monkeypatch.setattr(questions.query, "read", lose_the_server)
     out, err = io.StringIO(), io.StringIO()
 
@@ -301,12 +303,12 @@ class Stores:
             self.http.append(RecordingHttp(timeout))
             return self.http[-1]
 
-        monkeypatch.setattr(questions.pg, "connect", lambda dsn: FakeConnection())
+        monkeypatch.setattr(pg, "connect", lambda dsn: FakeConnection())
         monkeypatch.setattr(questions.reference, "run_sql", run_sql)
-        monkeypatch.setattr(questions.bolt, "connect", lambda *args, **kwargs: RecordingDriver())
+        monkeypatch.setattr(bolt, "connect", lambda *args, **kwargs: RecordingDriver())
         monkeypatch.setattr(questions.query, "read", read)
-        monkeypatch.setattr(questions.httpx, "Client", open_http)
-        monkeypatch.setattr(questions.client, "Cube", cube)
+        monkeypatch.setattr(httpx, "Client", open_http)
+        monkeypatch.setattr(client, "Cube", cube)
 
 
 def run_cube(directory: Path, *argv: str) -> tuple[int, list[str], str]:
@@ -400,6 +402,22 @@ def test_a_cube_that_fails_ends_the_run_with_one_line_and_no_secret(
     assert CUBE_SECRET not in err
     assert stores.log == ["sql metric-one", "cube ['view.n']"]
     assert stores.http[0].closed
+
+
+def test_a_reference_query_runs_in_a_read_only_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    modes: list[bool] = []
+
+    def run_sql(connection: FakeConnection, question: Any) -> list[list[object]]:
+        modes.append(connection.read_only)
+        return [[1]]
+
+    Stores(monkeypatch, FakeCube([], Decimal("1"), Decimal("1")))
+    monkeypatch.setattr(questions.reference, "run_sql", run_sql)
+
+    assert run_cube(cube_questions_dir(tmp_path, CUBE_QUESTION))[0] == 0
+    assert modes == [True, True]
 
 
 def test_a_question_whose_sql_drifts_never_asks_cube(

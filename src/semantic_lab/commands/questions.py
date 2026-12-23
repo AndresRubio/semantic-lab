@@ -6,15 +6,16 @@ import json
 import os
 import sys
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, TextIO
 
-import httpx
 import neo4j
 import psycopg
-from neo4j.exceptions import DriverError, Neo4jError
 
-from semantic_lab import bolt, config, pg, redaction
+from semantic_lab import pg, redaction
+from semantic_lab.commands import resources
+from semantic_lab.commands.resources import Refused
 from semantic_lab.domain.values import to_json_rows
 from semantic_lab.evals import questions, reference, scorer
 from semantic_lab.evals.questions import CubeReference, MissingAnswer, Question, QuestionError
@@ -136,73 +137,49 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     )
     args = parser.parse_args(argv)
     try:
-        settings = config.load(env)
-    except config.MissingSetting as missing:
-        err.write(f"missing setting: {missing.name}\n")
-        return 2
-    try:
-        every = tuple(q for name in FILES for q in questions.load(args.questions_dir / name))
-        ids = [question.id for question in every]
-        if len(ids) != len(set(ids)):
-            raise QuestionError("a question id appears in both files")
-    except QuestionError as error:
-        err.write(f"questions: {error}\n")
-        return 1
+        clean = _run(args.questions_dir, args.write_expected, env, out)
+    except Refused as refused:
+        err.write(f"{refused}\n")
+        return refused.code
+    return 0 if clean else 1
+
+
+def _run(directory: Path, write: bool, env: Mapping[str, str], out: TextIO) -> bool:
+    """Check or write every question, and say whether each one is as it should be. Stored
+    answers are written from SQL alone, so writing them opens neither Neo4j nor Cube."""
+    settings = resources.settings(env)
+    every = _every_question(directory)
     dsn = settings.postgres_dsn
-    expected_dir = args.questions_dir / "expected"
-    try:
-        connection = pg.connect(dsn)
-    except pg.ConnectError as error:
-        err.write(f"postgres: {error}\n")
-        return 1
-    # Stored answers are written from SQL alone, so writing them needs no graph.
-    driver: neo4j.Driver | None = None
-    password = settings.neo4j_password
-    if not args.write_expected and any(question.cypher for question in every):
+    with ExitStack() as stack:
+        connection = stack.enter_context(resources.postgres(dsn))
+        # A reference query reads only. The server refuses a write in a read-only transaction.
+        connection.read_only = True
+        driver = None
+        if not write and any(question.cypher for question in every):
+            driver = stack.enter_context(resources.graph_driver(settings))
+        cube = None
+        if not write and any(question.cube for question in every):
+            cube = stack.enter_context(resources.cube(settings))
+        expected = directory / "expected"
         try:
-            driver = bolt.connect(settings.neo4j_uri, settings.neo4j_user, password)
-        except bolt.ConnectError as error:
-            connection.close()
-            err.write(f"neo4j: {error}\n")
-            return 1
-    # Stored answers need no Cube either, and the client opens no connection until it is used.
-    http: httpx.Client | None = None
-    cube: client.Cube | None = None
-    if not args.write_expected and any(question.cube for question in every):
-        http = httpx.Client(timeout=client.HTTP_TIMEOUT_SECONDS)
-        cube = client.Cube(http, settings.cube_url, settings.cube_secret)
-    try:
-        with connection:
-            # A reference query reads only. The server refuses a write in a read-only transaction.
-            connection.read_only = True
             results = [
-                _check(
-                    connection, driver, cube, question, expected_dir, args.write_expected, dsn, out
-                )
+                _check(connection, driver, cube, question, expected, write, dsn, out)
                 for question in every
             ]
-    except psycopg.Error as error:
-        # The connection itself failed in the middle of the run, not one question's query.
-        err.write(f"postgres: {pg.detail(error, dsn)}\n")
-        return 1
-    except (DriverError, Neo4jError) as error:
-        # Neo4j failed in the middle of the run, not one question's query.
-        err.write(f"neo4j: {bolt.detail(error, password)}\n")
-        return 1
-    except client.ServiceError as error:
-        # Cube did not answer as its API promises, which is no one question's fault.
-        err.write(f"cube: {redaction.detail(error, [settings.cube_secret])}\n")
-        return 1
-    except OSError as error:
-        # Only writing a stored answer touches a file once the connection is open.
-        err.write(f"questions: {redaction.detail(error)}\n")
-        return 1
-    finally:
-        if driver is not None:
-            driver.close()
-        if http is not None:
-            http.close()
-    return 0 if all(results) else 1
+        except OSError as error:
+            # Only writing a stored answer touches a file once the stores are open.
+            raise Refused(f"questions: {redaction.detail(error)}") from None
+    return all(results)
+
+
+def _every_question(directory: Path) -> tuple[Question, ...]:
+    try:
+        every = tuple(q for name in FILES for q in questions.load(directory / name))
+        if len({question.id for question in every}) != len(every):
+            raise QuestionError("a question id appears in both files")
+    except QuestionError as error:
+        raise Refused(f"questions: {error}") from None
+    return every
 
 
 if __name__ == "__main__":
