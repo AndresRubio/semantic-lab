@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from neo4j.exceptions import ServiceUnavailable
 
+from semantic_lab import bolt, pg
 from semantic_lab.commands import graph
 from semantic_lab.domain.records import DATA_TABLES, Dataset
 from semantic_lab.graph.statements import Expected
@@ -39,6 +40,8 @@ def copy_folder(tmp_path: Path) -> Path:
 
 
 class FakeConnection:
+    read_only = False
+
     def __enter__(self) -> "FakeConnection":
         return self
 
@@ -52,7 +55,7 @@ class FakeDriver:
 
 
 def postgres_answers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(graph.pg, "connect", lambda dsn: FakeConnection())
+    monkeypatch.setattr(pg, "connect", lambda dsn: FakeConnection())
     monkeypatch.setattr(graph.source, "read_dataset", lambda connection: EMPTY)
 
 
@@ -73,8 +76,8 @@ def test_a_folder_without_a_mapping_exits_1_before_any_connection(
     def refuse(*args: object) -> Any:
         raise AssertionError("no connection may be opened")
 
-    monkeypatch.setattr(graph.pg, "connect", refuse)
-    monkeypatch.setattr(graph.bolt, "connect", refuse)
+    monkeypatch.setattr(pg, "connect", refuse)
+    monkeypatch.setattr(bolt, "connect", refuse)
     code, out, err = run(down_env(), "--ontology-dir", str(folder))
     assert code == 1
     assert err.startswith("mapping: ")
@@ -103,8 +106,8 @@ def refuse_connections(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*args: object) -> Any:
         raise AssertionError("no connection may be opened")
 
-    monkeypatch.setattr(graph.pg, "connect", refuse)
-    monkeypatch.setattr(graph.bolt, "connect", refuse)
+    monkeypatch.setattr(pg, "connect", refuse)
+    monkeypatch.setattr(bolt, "connect", refuse)
 
 
 def test_a_cube_model_the_reader_refuses_exits_1_before_any_connection(
@@ -146,7 +149,7 @@ def test_the_cube_folder_is_read_from_the_argument(monkeypatch: pytest.MonkeyPat
 
     postgres_answers(monkeypatch)
     monkeypatch.setattr(graph, "load_model", spy)
-    monkeypatch.setattr(graph.bolt, "connect", lambda *args, **kwargs: FakeDriver())
+    monkeypatch.setattr(bolt, "connect", lambda *args, **kwargs: FakeDriver())
     monkeypatch.setattr(graph.project, "rebuild", lambda *args: Expected({}, {}))
     assert run(down_env(), "--cube-dir", str(CUBE_FOLDER))[0] == 0
     assert read == [CUBE_FOLDER]
@@ -202,7 +205,7 @@ def test_a_driver_error_in_the_rebuild_is_one_graph_line_with_no_password(
         raise ServiceUnavailable(f"lost the server at neo4j:{PASSWORD}@127.0.0.1\nsecond line")
 
     postgres_answers(monkeypatch)
-    monkeypatch.setattr(graph.bolt, "connect", lambda *args, **kwargs: FakeDriver())
+    monkeypatch.setattr(bolt, "connect", lambda *args, **kwargs: FakeDriver())
     monkeypatch.setattr(graph.project, "rebuild", fail)
     code, out, err = run(down_env(), "--ontology-dir", str(FOLDER))
     assert code == 1
@@ -217,7 +220,7 @@ def test_a_load_with_counts_off_is_one_graph_line(monkeypatch: pytest.MonkeyPatc
         raise graph.project.ProjectionError("PLACED_BY: 19999 relationships, the rows call for 20000")
 
     postgres_answers(monkeypatch)
-    monkeypatch.setattr(graph.bolt, "connect", lambda *args, **kwargs: FakeDriver())
+    monkeypatch.setattr(bolt, "connect", lambda *args, **kwargs: FakeDriver())
     monkeypatch.setattr(graph.project, "rebuild", fail)
     code, out, err = run(down_env(), "--ontology-dir", str(FOLDER))
     assert code == 1
@@ -225,11 +228,26 @@ def test_a_load_with_counts_off_is_one_graph_line(monkeypatch: pytest.MonkeyPatc
     assert out == ""
 
 
+def test_the_rows_are_read_in_a_read_only_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    modes: list[bool] = []
+
+    def read(connection: FakeConnection) -> Dataset:
+        modes.append(connection.read_only)
+        return EMPTY
+
+    postgres_answers(monkeypatch)
+    monkeypatch.setattr(graph.source, "read_dataset", read)
+    monkeypatch.setattr(bolt, "connect", lambda *args, **kwargs: FakeDriver())
+    monkeypatch.setattr(graph.project, "rebuild", lambda *args: Expected({}, {}))
+    assert run(down_env(), "--ontology-dir", str(FOLDER))[0] == 0
+    assert modes == [True]
+
+
 def test_the_counts_are_printed_labels_first_each_group_sorted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     postgres_answers(monkeypatch)
-    monkeypatch.setattr(graph.bolt, "connect", lambda *args, **kwargs: FakeDriver())
+    monkeypatch.setattr(bolt, "connect", lambda *args, **kwargs: FakeDriver())
     monkeypatch.setattr(
         graph.project,
         "rebuild",

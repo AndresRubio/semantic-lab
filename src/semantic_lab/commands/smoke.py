@@ -9,7 +9,8 @@ from typing import TextIO
 
 import httpx
 
-from semantic_lab import config, probes
+from semantic_lab import probes
+from semantic_lab.commands import resources
 from semantic_lab.probes import Check
 
 
@@ -25,10 +26,10 @@ def main(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) 
     parser.add_argument("--no-model", action="store_true", help="skip the Ollama probe")
     args = parser.parse_args(argv)
     try:
-        settings = config.load(env)
-    except config.MissingSetting as missing:
-        err.write(f"missing setting: {missing.name}\n")
-        return 2
+        settings = resources.settings(env)
+    except resources.Refused as refused:
+        err.write(f"{refused}\n")
+        return refused.code
     with httpx.Client(timeout=5.0) as client:
         checks = probes.run(settings, client, int(time.time()), with_model=not args.no_model)
     return report(checks, out)

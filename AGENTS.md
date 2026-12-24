@@ -79,7 +79,9 @@ src/semantic_lab/
                    profiles.py (the six sets of tools) and tools/, one module for each store:
                    taxonomy.py, cube.py, graph.py and sql.py, with base.py (the tool type, its two
                    failures, and the cut of a result and of a store's error text)
-  commands/        smoke.py, seed.py, questions.py, ontology.py, graph.py, ask.py
+  commands/        smoke.py, seed.py, questions.py, ontology.py, graph.py, ask.py, and resources.py,
+                   which opens the settings, the files and the stores for them or refuses with
+                   the one line to print
 tests/             mirrors src/, plus guards/ (repository checks), support/ (scripted.py, a model
                    that replays a script, the baseline and the mutation tools) and stack.env
 cube/model/        cubes/, ten cubes over the tables, and views/, the four views the reference

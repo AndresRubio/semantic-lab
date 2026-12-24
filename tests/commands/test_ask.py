@@ -15,6 +15,7 @@ import pytest
 from semantic_lab import bolt, config, pg
 from semantic_lab.agent.model import ModelFailure, Reply
 from semantic_lab.commands import ask
+from semantic_lab.semantic import client
 from semantic_lab.semantic.client import QueryError, Result, ServiceError
 from tests.support import envfile
 from tests.support.scripted import ScriptedModel, call
@@ -105,7 +106,7 @@ def no_connection(*args: object, **kwargs: object) -> None:
 @pytest.fixture
 def wiring(monkeypatch: pytest.MonkeyPatch) -> Wiring:
     made = Wiring(replies=[])
-    monkeypatch.setattr(ask, "Cube", made.cube)
+    monkeypatch.setattr(client, "Cube", made.cube)
     monkeypatch.setattr(ask, "Ollama", made.model)
     monkeypatch.setattr(pg, "connect", no_connection)
     monkeypatch.setattr(bolt, "connect", no_connection)
@@ -489,6 +490,37 @@ def test_the_cube_profile_opens_no_postgres_and_no_driver(
     assert (code, err) == (0, "")
 
 
+def test_the_driver_and_the_http_client_of_cube_are_open_for_the_run_and_closed_after_it(
+    monkeypatch: pytest.MonkeyPatch, wiring: Wiring, tmp_path: Path
+) -> None:
+    class Driver:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    driver = Driver()
+    closed_at_the_start: list[bool] = []
+
+    def model(**options: Any) -> ScriptedModel:
+        closed_at_the_start.extend([driver.closed, wiring.cubes[0].http.is_closed])
+        return wiring.model(**options)
+
+    monkeypatch.setattr(bolt, "connect", lambda *args: driver)
+    monkeypatch.setattr(ask, "Ollama", model)
+    wiring.replies += [FINAL]
+
+    code, _, err = run(
+        "--profile", "full", "--ontology-dir", str(ROOT / "ontology"),
+        "--trace", str(tmp_path / "t.jsonl"), QUESTION,
+    )
+
+    assert (code, err) == (0, "")
+    assert closed_at_the_start == [False, False]
+    assert driver.closed
+    assert [cube.http.is_closed for cube in wiring.cubes] == [True]
+
+
 def test_a_cube_that_fails_on_meta_ends_before_the_model_is_asked(
     wiring: Wiring, tmp_path: Path
 ) -> None:
@@ -526,6 +558,27 @@ def test_a_broken_ontology_file_is_one_line(
     assert err.startswith(prefix)
     assert len(err.splitlines()) == 1
     assert wiring.cubes == []
+
+
+def test_a_mapping_with_a_bad_neo4j_target_is_one_line(wiring: Wiring, tmp_path: Path) -> None:
+    copy = tmp_path / "ontology"
+    shutil.copytree(ROOT / "ontology", copy)
+    mapping = copy / "mapping.yaml"
+    text = mapping.read_text(encoding="utf-8")
+    assert "neo4j: {label: Lot}" in text
+    mapping.write_text(
+        text.replace("neo4j: {label: Lot}", 'neo4j: {label: "Lot Node"}'), encoding="utf-8"
+    )
+
+    code, lines, err = run(
+        "--profile", "graph", "--ontology-dir", str(copy), "--trace", str(tmp_path / "t.jsonl"),
+        QUESTION,
+    )
+
+    assert (code, lines) == (1, [])
+    assert err.startswith("mapping: ")
+    assert "'Lot Node' is no plain name" in err
+    assert len(err.splitlines()) == 1
 
 
 def test_an_interrupt_prints_interrupted_and_keeps_the_trace(
