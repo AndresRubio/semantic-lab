@@ -761,6 +761,16 @@ two sizes of `qwen2.5-coder` and `gemma4:latest`, 8 cases each). Their scratch l
 kept, so the table is not repeated in this file. Unit 7's runner is what will give counts by
 profile and model, and its figures will replace the sixteen runs above.
 
+On 2026-12-24 `qwen2.5-coder:7b` under `sql` ran `metric-revenue-by-quarter-2025` with
+`--columns quarter,revenue`, sent the right query and then rows of three values, such as
+`[2025, 1, 2382767.28]`. The refusal then read `each row must have 2 values, one for each
+column`, and the model sent the identical call twice more, which ended the run as
+`repeated_call`. A rerun of the same question, model and seed changed only the refusal, to
+`each row has 3 values and must have 2, one for each column and nothing else: quarter, revenue`.
+The model corrected its rows on the next call and the answer scored right, and `final_answer` now
+refuses with that text. This is one run at temperature 0, so it speaks for this case and gives no
+general figure. The script of the run was not kept.
+
 ### After the review of unit 6
 
 Measured on 2026-12-21 on the test stack, with Ollama 0.40.25. The probes ran from scratch
