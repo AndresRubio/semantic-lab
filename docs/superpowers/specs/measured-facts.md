@@ -153,7 +153,7 @@ DEFAULT_SEED)` and equal to the seed command's output:
 | `concept_closure` | 162 |
 
 The pinned sha256 digest of the default seed's rows, `PINNED` in `tests/seed/test_generate.py`,
-is `79bcee403c3717d5f1c726363ffa73d3a76f74c3322a92397375816d3724a143`. It is the same under
+is `cbde1f3c72319348fa2e7dd589598a20a70a7cd019e503b8af878ea5562590ad`. It is the same under
 `PYTHONHASHSEED=0` and `PYTHONHASHSEED=1`.
 
 Revenue for 2025 totals 9,613,814.74 euros whichever way it is cut. The three stored answers
@@ -171,6 +171,19 @@ now), and none is under 60 kg. Across all 3,000 batches the smallest `output_kg`
 median 281.745 kg (the mean of the two middle values) and the largest 1,881.00 kg. 26 batches
 have no sales. Only `roast_batch` rows changed from the previous digest, so the twelve stored
 answers are byte for byte the same.
+
+Lots cover what is roasted from them (2026-12-25). Every lot draws a weight of 600 to 3,000 kg
+before anything is roasted. A batch takes its output times its share from each of its lots, with
+no allowance for roast loss. A lot that was roasted beyond its drawn weight was a larger lot:
+what was roasted from it plus an unused remainder of 2 to 20 percent of that, rounded up to the
+cent. A lot whose drawn weight covers its batches keeps it. Read from
+`generate(taxonomy, DEFAULT_SEED)`, no lot gives more than it weighs, where 198 of 600 did before
+the change (195 with seed 7). The worst was `L-0358`, 838.98 kg for 8,314.07 kg roasted, and it
+now weighs 9,810.61 kg. Across the 600 lots the smallest `weight_kg` is still 600.15 kg, the
+median went from 1,855.64 kg to 2,226.05 kg, the largest from 2,997.64 kg to 11,794.90 kg and
+the total from 1,085,299.70 kg to 1,554,268.20 kg. Only the `weight_kg` of those 198 `lot` rows
+changed from the previous digest, so the one stored answer that changed is
+`metric-organic-weight-2024.json`. The figures were read with a script that was not kept.
 
 ## The ontology (unit 3)
 
