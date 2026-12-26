@@ -7,6 +7,8 @@ from dataclasses import fields
 from semantic_lab.domain.records import Dataset
 from semantic_lab.domain.taxonomy import Taxonomy
 from semantic_lab.seed import requirements
+from semantic_lab.seed.batches import ROAST_YIELD
+from semantic_lab.seed.lots import finish_lots
 from semantic_lab.seed.sales import generate_sales
 from semantic_lab.seed.supply import generate_supply
 
@@ -18,12 +20,16 @@ def generate(taxonomy: Taxonomy, seed: int) -> Dataset:
     rng = random.Random(seed)
     supply = generate_supply(taxonomy, rng)
     sales = generate_sales(supply, rng)
+    # Only here are both the drawn lots and what was roasted from them known.
+    lots = finish_lots(
+        supply.lots, sales.roast_batches, sales.roast_batch_lots, ROAST_YIELD, rng
+    )
     return Dataset(
         cooperatives=supply.cooperatives,
         certifications=supply.certifications,
         farms=supply.farms,
         shipments=supply.shipments,
-        lots=supply.lots,
+        lots=lots,
         lot_farms=supply.lot_farms,
         products=supply.products,
         product_flavours=supply.product_flavours,

@@ -94,7 +94,9 @@ flavour notes. A one-lot product (single-origin, microlot or decaf) has an origi
 is roasted only from the lots of that region. A blend has no origin region. A blend batch
 splits its revenue among its lots by a `share` that sums to 1. Cumbre roasts to demand: a
 batch has a planned size, and it is roasted larger when the orders from it need more, so no
-batch sells more than it produced. An order line sells a quantity of a product from one roast batch to a customer. A quality incident recalls a lot.
+batch sells more than it produced. In the same way a lot has a drawn weight, and a lot too
+small for the green coffee its batches take, at the roast yield of 0.85, was a larger lot, so no
+lot gives more than it weighs. An order line sells a quantity of a product from one roast batch to a customer. A quality incident recalls a lot.
 
 In the ontology, regions are concepts of the geography taxonomy and have no class of their own.
 `BatchComponent` is a class because RDF has no properties on a relation, and a blend batch's
