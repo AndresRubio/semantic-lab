@@ -178,12 +178,20 @@ no allowance for roast loss. A lot that was roasted beyond its drawn weight was 
 what was roasted from it plus an unused remainder of 2 to 20 percent of that, rounded up to the
 cent. A lot whose drawn weight covers its batches keeps it. Read from
 `generate(taxonomy, DEFAULT_SEED)`, no lot gives more than it weighs, where 198 of 600 did before
-the change (195 with seed 7). The worst was `L-0358`, 838.98 kg for 8,314.07 kg roasted, and it
-now weighs 9,810.61 kg. Across the 600 lots the smallest `weight_kg` is still 600.15 kg, the
+the change (195 with seed 7). The worst in proportion was `L-0358`, 838.98 kg for 8,314.07 kg
+roasted, and it now weighs 9,810.61 kg. The worst in kilos was `L-0391`, with 8,898.21 kg roasted
+beyond its weight. Across the 600 lots the smallest `weight_kg` is still 600.15 kg, the
 median went from 1,855.64 kg to 2,226.05 kg, the largest from 2,997.64 kg to 11,794.90 kg and
 the total from 1,085,299.70 kg to 1,554,268.20 kg. Only the `weight_kg` of those 198 `lot` rows
 changed from the previous digest, so the one stored answer that changed is
 `metric-organic-weight-2024.json`. The figures were read with a script that was not kept.
+
+The weight of a lot and the cost of a batch disagree about roast loss. The cost per kilo of a
+batch is the green price divided by `ROAST_YIELD`, 0.85 in `seed/batches.py`, which is about
+1.18 kg of green coffee for each roasted kilo, while `finish_lots` sizes a lot at 1 kg for each
+roasted kilo. Measured at the 0.85 yield on the default seed, 184 of 600 lots weigh less than
+their batches would need (215 before the change). Dividing by the yield in `finish_lots` would
+close that, and would move the pinned digest and the stored answer again.
 
 ## The ontology (unit 3)
 
