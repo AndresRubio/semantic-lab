@@ -10,6 +10,7 @@ import pytest
 from semantic_lab.domain.records import Dataset, Lot, RoastBatch, RoastBatchLot
 from semantic_lab.domain.taxonomy import Taxonomy
 from semantic_lab.seed import generate, planted
+from semantic_lab.seed.batches import ROAST_YIELD
 from semantic_lab.seed.lots import PROCESS_WEIGHTS, finish_lots
 from semantic_lab.seed.supply import Supply, generate_supply
 from tests.support.seed import CENTS, EARLY_END, SEEDS, lot_arrivals, lot_countries
@@ -137,19 +138,20 @@ def roasting(request: pytest.FixtureRequest, taxonomy: Taxonomy) -> Roasting:
     return Roasting(tuple(zip(supply.lots, dataset.lots, strict=True)), dict(roasted))
 
 
-def test_no_lot_is_roasted_beyond_its_weight(roasting: Roasting) -> None:
+def test_no_lot_gives_more_green_coffee_than_it_weighs(roasting: Roasting) -> None:
     assert roasting.roasted_kg
     for _, lot in roasting.lots:
-        assert roasting.roasted_kg.get(lot.code, Decimal(0)) <= lot.weight_kg, lot.code
+        roasted = roasting.roasted_kg.get(lot.code, Decimal(0))
+        assert roasted <= lot.weight_kg * ROAST_YIELD, lot.code
         assert lot.weight_kg == lot.weight_kg.quantize(CENTS), lot.code
 
 
-def test_a_lot_that_covers_what_is_roasted_from_it_keeps_its_drawn_weight(
+def test_a_lot_that_covers_the_green_coffee_its_batches_took_keeps_its_drawn_weight(
     roasting: Roasting,
 ) -> None:
     checked = 0
     for drawn, lot in roasting.lots:
-        if roasting.roasted_kg.get(drawn.code, Decimal(0)) > drawn.weight_kg:
+        if roasting.roasted_kg.get(drawn.code, Decimal(0)) > drawn.weight_kg * ROAST_YIELD:
             continue
         checked += 1
         assert lot == drawn
@@ -157,19 +159,19 @@ def test_a_lot_that_covers_what_is_roasted_from_it_keeps_its_drawn_weight(
     assert checked > 100
 
 
-def test_a_lot_roasted_beyond_its_drawn_weight_was_larger_by_2_to_20_percent_of_it(
+def test_a_lot_too_small_for_its_batches_was_larger_by_2_to_20_percent_of_what_they_took(
     roasting: Roasting,
 ) -> None:
     checked = 0
     for drawn, lot in roasting.lots:
         roasted = roasting.roasted_kg.get(drawn.code, Decimal(0))
-        if roasted <= drawn.weight_kg:
+        if roasted <= drawn.weight_kg * ROAST_YIELD:
             continue
         checked += 1
         assert dataclasses.replace(lot, weight_kg=drawn.weight_kg) == drawn
-        assert roasted * Decimal("1.02") <= lot.weight_kg, lot.code
+        assert roasted * Decimal("1.02") <= lot.weight_kg * ROAST_YIELD, lot.code
         # Rounding the weight up to the cent adds less than one cent.
-        assert lot.weight_kg - CENTS < roasted * Decimal("1.20"), lot.code
+        assert (lot.weight_kg - CENTS) * ROAST_YIELD < roasted * Decimal("1.20"), lot.code
     assert checked > 100
 
 
@@ -197,27 +199,28 @@ def roasted_batch(code: str, output_kg: str) -> RoastBatch:
     return RoastBatch(code, "P-01", date(2024, 1, 2), Decimal(output_kg), Decimal("11.00"))
 
 
-def test_finish_lots_makes_a_lot_larger_only_when_more_was_roasted_from_it() -> None:
+def test_finish_lots_makes_a_lot_larger_only_when_its_batches_took_more_than_it() -> None:
     lots = (
-        drawn_lot("L-0001", "600.00"),  # less was roasted from it
-        drawn_lot("L-0002", "600.00"),  # more was roasted from it, over two batches
-        drawn_lot("L-0003", "700.00"),  # exactly its weight was roasted from it
+        drawn_lot("L-0001", "600.00"),  # its batch took less
+        drawn_lot("L-0002", "600.00"),  # its two batches took more
+        drawn_lot("L-0003", "850.00"),  # its batch took exactly its weight
         drawn_lot("L-0004", "800.00"),  # no batch used it
     )
-    batches = (roasted_batch("B-0001", "1000.01"), roasted_batch("B-0002", "1400.00"))
+    batches = (roasted_batch("B-0001", "1000.01"), roasted_batch("B-0002", "1445.00"))
     links = (
         RoastBatchLot("B-0001", "L-0001", Decimal("0.20")),
         RoastBatchLot("B-0001", "L-0002", Decimal("0.10")),
         RoastBatchLot("B-0002", "L-0002", Decimal("0.50")),
         RoastBatchLot("B-0002", "L-0003", Decimal("0.50")),
     )
-    finished = finish_lots(lots, batches, links, LowestDraw())
-    # L-0002 gave 1000.01 * 0.10 + 1400.00 * 0.50 = 800.001 kg. With 2 percent unused that is
-    # 816.00102, which rounds up to 816.01 where nearest would give 816.00.
+    finished = finish_lots(lots, batches, links, Decimal("0.85"), LowestDraw())
+    # At a yield of 0.85, L-0003 gave 1445.00 * 0.50 = 722.5 kg roasted, which is 850 kg green.
+    # L-0002 gave 1000.01 * 0.10 + 722.5 = 822.501 kg roasted, which is 967.648... kg green. With
+    # 2 percent unused that is 987.0012, which rounds up to 987.01 where nearest would give 987.00.
     assert [(lot.code, lot.weight_kg) for lot in finished] == [
         ("L-0001", Decimal("600.00")),
-        ("L-0002", Decimal("816.01")),
-        ("L-0003", Decimal("700.00")),
+        ("L-0002", Decimal("987.01")),
+        ("L-0003", Decimal("850.00")),
         ("L-0004", Decimal("800.00")),
     ]
-    assert finished[1] == dataclasses.replace(lots[1], weight_kg=Decimal("816.01"))
+    assert finished[1] == dataclasses.replace(lots[1], weight_kg=Decimal("987.01"))

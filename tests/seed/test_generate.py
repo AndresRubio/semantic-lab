@@ -7,7 +7,7 @@ from semantic_lab.domain.records import Dataset
 from semantic_lab.domain.taxonomy import Concept, Taxonomy, build_taxonomy
 from semantic_lab.seed import generate
 
-PINNED = "cbde1f3c72319348fa2e7dd589598a20a70a7cd019e503b8af878ea5562590ad"
+PINNED = "d4b020b427e542f509e431c8f5e9e5e7f9e28a8606ff5e03c67ea3665f824329"
 
 
 def test_every_reference_resolves(dataset: Dataset, taxonomy: Taxonomy) -> None:

@@ -5,7 +5,7 @@ recalled lots and the lapsed cooperative's lots are placed first, and the ordina
 the rest.
 
 `generate_lots` draws each lot's weight before anything is roasted, and `finish_lots` sets the
-final weight once the batches are known, so that no lot gives more than it weighs.
+final weight once the batches are known, so that no lot gives more green coffee than it weighs.
 """
 
 import random
@@ -40,8 +40,8 @@ MIN_LOTS_PER_SHIPMENT = 6
 EARLY_SHIPMENTS_PER_COUNTRY = 2
 # A lot is harvested this many days before its shipment sails, at the earliest and the latest.
 HARVEST_LEAD_DAYS = (5, 45)
-# What is left of a lot that was roasted beyond its drawn weight, as a percentage of what was
-# roasted from it, at the least and the most.
+# What is left of a lot whose batches took more green coffee than its drawn weight, as a
+# percentage of what they took, at the least and the most.
 UNUSED_PERCENT = (2, 20)
 
 # How often each processing method is drawn, as integer weights keyed by concept key. Washed is
@@ -122,14 +122,16 @@ def finish_lots(
     lots: tuple[Lot, ...],
     roast_batches: tuple[RoastBatch, ...],
     roast_batch_lots: tuple[RoastBatchLot, ...],
+    roast_yield: Decimal,
     rng: random.Random,
 ) -> tuple[Lot, ...]:
     """The lots with their final weight, in the order they came.
 
-    A batch draws `output_kg * share` from each of its lots, with no allowance for roast loss. A
-    lot keeps its drawn weight when that covers everything its batches drew. Otherwise it was a
-    larger lot: what they drew plus an unused remainder of `UNUSED_PERCENT` of it, rounded up to
-    the cent so the weight never falls below what was drawn.
+    A batch roasts `output_kg * share` from each of its lots, and a roasted kilo takes
+    `1 / roast_yield` kilos of green coffee. A lot keeps its drawn weight when that covers the
+    green coffee its batches took. Otherwise it was a larger lot: what they took plus an unused
+    remainder of `UNUSED_PERCENT` of it, rounded up to the cent so the weight never falls below
+    what was taken.
     """
     output_kg = {batch.code: batch.output_kg for batch in roast_batches}
     roasted_kg: dict[str, Decimal] = defaultdict(Decimal)
@@ -138,9 +140,12 @@ def finish_lots(
     finished = []
     for lot in lots:
         roasted = roasted_kg.get(lot.code, Decimal(0))
-        if roasted > lot.weight_kg:
+        # Compared and divided once, so a lot that covers its batches exactly is left alone.
+        if roasted > lot.weight_kg * roast_yield:
             percent = 100 + rng.randint(*UNUSED_PERCENT)
-            needed = (roasted * percent / 100).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+            needed = (roasted * percent / (100 * roast_yield)).quantize(
+                Decimal("0.01"), rounding=ROUND_CEILING
+            )
             lot = replace(lot, weight_kg=needed)
         finished.append(lot)
     return tuple(finished)
