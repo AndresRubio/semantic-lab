@@ -133,7 +133,7 @@ def test_a_decimal_a_date_a_nan_an_infinity_and_a_null_are_shown_as_json_values(
 
     assert loaded["rows"] == [
         [2443793.2, 96, "2025-03-01", None],
-        ["NaN", "inf", "-inf", "nan"],
+        ["NaN", "Infinity", "-Infinity", "NaN"],
     ]
 
 
@@ -158,7 +158,7 @@ def test_nested_lists_and_maps_are_walked_to_the_bottom() -> None:
     loaded = read(base.table(["c"], [[cell]]).text)
 
     assert loaded["rows"] == [
-        [{"a": [1, {"b": [2.5, "2025-01-02", ["NaN"]]}], "c": {"d": {"e": 7, "f": "inf"}}}]
+        [{"a": [1, {"b": [2.5, "2025-01-02", ["NaN"]]}], "c": {"d": {"e": 7, "f": "Infinity"}}}]
     ]
 
 
@@ -233,7 +233,7 @@ def test_a_result_shows_a_number_exactly_when_an_answer_may_hold_it(number: int)
 def test_a_decimal_beyond_the_largest_float_is_a_text() -> None:
     loaded = read(base.table(["a"], [[Decimal("1E+400"), Decimal("sNaN")]]).text)
 
-    assert loaded["rows"] == [["1E+400", "sNaN"]]
+    assert loaded["rows"] == [["1E+400", "NaN"]]
 
 
 def test_a_name_with_an_accent_is_written_as_it_is() -> None:

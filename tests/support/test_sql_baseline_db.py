@@ -193,7 +193,7 @@ def test_a_number_no_float_can_hold_comes_back_as_text_that_can_be_written(
 
     rows, detail = rows_of(connection, statement)
 
-    assert (rows, detail) == ([["Infinity", "-Infinity", "NaN", "nan", "-inf"]], "")
+    assert (rows, detail) == ([["Infinity", "-Infinity", "NaN", "NaN", "-Infinity"]], "")
     assert json.loads(json.dumps(rows, allow_nan=False)) == rows
 
 

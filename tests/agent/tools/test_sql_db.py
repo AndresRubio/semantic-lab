@@ -478,7 +478,7 @@ HOSTILE: list[Any] = [
     ),
     pytest.param(
         "select 'NaN'::float8, 'infinity'::float8, '-infinity'::float8", RESULT,
-        '{"columns": ["float8", "float8", "float8"], "rows": [["nan", "inf", "-inf"]]}',
+        '{"columns": ["float8", "float8", "float8"], "rows": [["NaN", "Infinity", "-Infinity"]]}',
         id="a-nan-and-two-infinities",
     ),
     pytest.param(
