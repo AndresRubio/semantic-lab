@@ -223,7 +223,7 @@ def test_a_result_shows_a_number_exactly_when_an_answer_may_hold_it(number: int)
 
     is_shown = isinstance(loaded["rows"][0][0], int)
     try:
-        answer.check({"rows": [[number]], "explanation": "x"}, 1)
+        answer.check({"rows": [[number]], "explanation": "x"}, ["a"])
     except ToolError:
         assert not is_shown
     else:

@@ -86,7 +86,7 @@ def run(
         model=model,
         tools={tool.spec.name: tool for tool in tools},
         specs=[*(tool.spec for tool in tools), answer.SPEC],
-        width=None if named is None else len(named),
+        columns=named,
         emit=emit,
         secrets=secrets,
         clock=clock,
@@ -153,7 +153,7 @@ class _Session:
     model: Model
     tools: Mapping[str, Tool]
     specs: list[ToolSpec]
-    width: int | None
+    columns: Sequence[str] | None
     emit: Callable[[Event], None]
     secrets: Sequence[str]
     clock: Callable[[], float]
@@ -202,7 +202,7 @@ class _Session:
         try:
             tool = self.resolve(call)
             if tool is None:
-                accepted = answer.check(self.final_arguments(call), self.width, self.hide)
+                accepted = answer.check(self.final_arguments(call), self.columns, self.hide)
                 return _Attempt(rows=len(accepted.rows), answer=accepted)
         except ToolError as error:
             return self.refused(error)

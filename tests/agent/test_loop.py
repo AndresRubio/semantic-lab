@@ -734,10 +734,25 @@ def test_a_final_answer_with_the_wrong_width_goes_back_and_a_second_one_ends_the
     assert outcome.outcome == "answered"
     assert outcome.steps == 2
     assert events[1]["ok"] is False
-    assert events[1]["error"] == "each row must have 2 values, one for each column"
-    assert model.seen[1][2][0].result == json.dumps(
-        {"error": "each row must have 2 values, one for each column"}
+    message = (
+        "each row has 3 values and must have 2, one for each column and nothing else: "
+        "quarter, revenue"
     )
+    assert events[1]["error"] == message
+    assert model.seen[1][2][0].result == json.dumps({"error": message})
+
+
+def test_the_refusal_of_a_wrong_width_blanks_a_secret_in_a_column_name() -> None:
+    wide = call("final_answer", rows=[[1, 2]], explanation="x")
+    right = call("final_answer", rows=[[1]], explanation="x")
+
+    _, events, model = go([wide, right], columns=["hunter2\ntotal"], secrets=["hunter2"])
+
+    message = (
+        "each row has 2 values and must have 1, one for each column and nothing else: *** total"
+    )
+    assert events[1]["error"] == message
+    assert model.seen[1][2][0].result == json.dumps({"error": message})
 
 
 def test_a_final_answer_with_an_argument_the_spec_lacks_goes_back_as_an_error() -> None:
