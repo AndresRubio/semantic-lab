@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Run the SQL baseline tool of semantic-lab end to end, with a real Ollama model or a scripted one, to see a change to the tool or the scorer working at its command line.
+description: Run the commands of semantic-lab (ask, seed, graph, smoke, ontology) or its SQL baseline tool end to end, with a real Ollama model or a scripted one, to see a change working at its command line.
 ---
 
 # Verifying the SQL baseline tool
@@ -57,6 +57,32 @@ server in front of the tool:
 - An interrupt in the middle of a run, an answer that is the JSON text `[1, 2]`, and a model
   Ollama does not have: afterwards `curl http://127.0.0.1:11434/api/ps` should list no model.
 
+## The lab's commands
+
+`docs/superpowers/specs/commands.md` says what each command prints and how it exits. Drive them
+on the test stack. `up -d` returns before Neo4j and Cube answer, so repeat `smoke --no-model`
+until it prints three `ok` lines.
+
+```bash
+uv run --env-file tests/stack.env python -m semantic_lab.commands.smoke --no-model
+uv run --env-file tests/stack.env python -m semantic_lab.commands.seed
+uv run --env-file tests/stack.env python -m semantic_lab.commands.graph
+uv run --env-file tests/stack.env python -m semantic_lab.commands.questions
+uv run python -m semantic_lab.commands.ontology
+SEMANTIC_LAB_OLLAMA_URL=http://127.0.0.1:PORT uv run --env-file tests/stack.env \
+  python -m semantic_lab.commands.ask --profile sql "How many lots are there?"
+```
+
+On 2026-12-27 `smoke`, `seed`, `graph`, `ontology` and `ask` exited 0. `questions` has not been
+seen to pass from this skill: the runs of that day shared the stack with another checkout.
+
+For `ask`, leave the variable out to use a real model. A scripted one answers `POST /api/chat`
+with `{"message": {"content": CALL}}`, where `CALL` is a JSON text such as
+`{"tool": "sql_query", "arguments": {"sql": "select count(*) from lot"}}`. When the last message
+starts with `Result of `, answer with `final_answer` and the arguments
+`{"rows": [[1]], "explanation": "scripted"}`. The run then prints two call lines,
+`answered in 2 steps` and the path of its trace.
+
 ## Gotchas
 
 - The system `python3` has no `tomllib`. Run helper scripts with `uv run python`.
@@ -65,3 +91,6 @@ server in front of the tool:
 - A background job of a script shell ignores SIGINT. To test an interrupt, start the tool with
   `subprocess.Popen` and reset the signal in `preexec_fn`.
 - Only one test stack can run on the machine, so no `uv run pytest -m db` at the same time.
+  Another checkout can take it over in the middle of a run. Before `up` and before `down -v`, check
+  that no `semantic-lab-test` container belongs to another folder:
+  `docker ps -a --filter label=com.docker.compose.project=semantic-lab-test --format '{{.Names}} {{.Label "com.docker.compose.project.working_dir"}}'`.
