@@ -8,12 +8,12 @@ many were. No stored answer holds such a text, so this cannot make a right answe
 
 import math
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
 from semantic_lab.agent.model import ToolSpec
-from semantic_lab.agent.tools.base import ToolError
+from semantic_lab.agent.tools.base import ToolError, one_line
 from semantic_lab.domain.values import LARGEST_NUMBER
 
 SPEC = ToolSpec(
@@ -53,13 +53,13 @@ def is_number_text(text: str) -> bool:
 
 def check(
     arguments: Mapping[str, object],
-    width: int | None,
+    columns: Sequence[str] | None,
     hide: Callable[[str], str] = lambda text: text,
 ) -> Answer:
     """The answer `arguments` hold, or a ToolError that says what to change.
 
-    `width` is the number of columns the question names, or None when it names none, and then
-    any one width passes. No rows is accepted as given: only the scorer judges an empty answer.
+    `columns` are the columns the question names, in order, or None when it names none, and
+    then any one width passes. No rows is accepted as given: only the scorer judges an empty answer.
     A text that is a number written out becomes that number. `hide` blanks the secrets in a
     text, and every text of the answer goes through it before anything reads it: a secret of
     digits read as a number would be blanked nowhere.
@@ -86,13 +86,23 @@ def check(
         checked.append(values)
     if len({len(row) for row in rows}) > 1:
         raise ToolError("every row must have the same number of values")
-    if width is not None and rows and len(rows[0]) != width:
-        noun = "value" if width == 1 else "values"
-        raise ToolError(f"each row must have {width} {noun}, one for each column")
+    if columns is not None and rows and len(rows[0]) != len(columns):
+        raise ToolError(_wrong_width(len(rows[0]), columns, hide))
     explanation = arguments.get("explanation")
     if not isinstance(explanation, str):
         raise ToolError("explanation must be a text")
     return Answer(rows=checked, explanation=hide(explanation), read_from_text=read_from_text)
+
+
+def _wrong_width(found: int, columns: Sequence[str], hide: Callable[[str], str]) -> str:
+    """What to say to rows of `found` values when the columns are another number. A name is
+    hidden before `one_line` cuts it, because half of a secret would be blanked nowhere."""
+    noun = "value" if found == 1 else "values"
+    names = ", ".join(one_line(hide(name)) for name in columns)
+    return (
+        f"each row has {found} {noun} and must have {len(columns)}, one for each column "
+        f"and nothing else: {names}"
+    )
 
 
 def _number_of(text: str) -> int | float:
