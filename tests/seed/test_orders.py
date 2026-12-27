@@ -61,3 +61,10 @@ def test_orders_are_dated_2024_01_02_to_2025_12_31_and_every_month_has_orders(
     assert dates[-1] <= date(2025, 12, 31)
     months = {(d.year, d.month) for d in dates}
     assert months == {(year, month) for year in (2024, 2025) for month in range(1, 13)}
+
+
+def test_every_line_sells_a_kilo_for_more_than_its_batch_cost(world: World) -> None:
+    # Nothing ties a list price to a cost: the two ranges are far enough apart.
+    cost = {batch.code: batch.cost_per_kg for batch in world.sales.roast_batches}
+    for line in world.sales.order_lines:
+        assert line.amount > cost[line.roast_batch_code] * line.kg, (line.order_code, line.line_no)

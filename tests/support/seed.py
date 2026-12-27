@@ -1,7 +1,7 @@
 """What the tests of the seed generator share: seeds, the generated world and small lookups."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass, fields
 from datetime import date
 from decimal import Decimal
 
@@ -23,6 +23,20 @@ CENTS = Decimal("0.01")
 class World:
     supply: Supply
     sales: Sales
+
+
+def texts(world: World, taxonomy: Taxonomy) -> set[str]:
+    """Every text a question may have to name: each one in a row, and each key, IRI and label of
+    the taxonomy."""
+    found: set[str] = set()
+    for part in (world.supply, world.sales):
+        for table in fields(part):
+            for row in getattr(part, table.name):
+                found.update(value for value in astuple(row) if isinstance(value, str))
+    for concept in taxonomy.concepts:
+        found.update((concept.key, concept.iri, concept.label_en, concept.label_es))
+        found.update(label for _, label in concept.alt_labels)
+    return found
 
 
 def country_of_region(taxonomy: Taxonomy, region_key: str) -> str:

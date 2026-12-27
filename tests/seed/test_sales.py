@@ -1,5 +1,7 @@
+from semantic_lab.domain.taxonomy import Taxonomy
+from semantic_lab.graph.query import refusal
 from semantic_lab.seed import planted
-from tests.support.seed import World
+from tests.support.seed import World, texts
 
 
 def test_counts_and_codes(world: World) -> None:
@@ -20,3 +22,17 @@ def test_the_incidents_are_the_recalls_on_the_planted_dates(world: World) -> Non
         assert incident.kind == "recall"
         assert incident.reported_on == planted.RECALL_DATES[incident.lot_code]
         assert incident.description
+
+
+def test_the_graph_tool_refuses_no_text_of_the_data_or_the_taxonomy(
+    world: World, taxonomy: Taxonomy
+) -> None:
+    # The refusal reads words and does not tell a string from code, so a customer named
+    # "Show Coffee" could never be named in a Cypher query.
+    found = texts(world, taxonomy)
+    assert len(found) > 20000
+    assert {text: refusal(text) for text in found if refusal(text)} == {}
+
+
+def test_no_text_is_empty_or_has_a_space_at_its_ends(world: World, taxonomy: Taxonomy) -> None:
+    assert [text for text in texts(world, taxonomy) if text != text.strip() or not text] == []

@@ -87,3 +87,18 @@ def test_same_seed_same_supply_and_another_seed_differs(taxonomy: Taxonomy) -> N
     first = generate_supply(taxonomy, random.Random(5))
     assert first == generate_supply(taxonomy, random.Random(5))
     assert first != generate_supply(taxonomy, random.Random(6))
+
+
+def test_cooperative_names_are_unique(supply: Supply) -> None:
+    names = [cooperative.name for cooperative in supply.cooperatives]
+    assert len(set(names)) == len(names)
+
+
+def test_a_cooperative_holds_a_certification_for_one_period_that_ends_after_it_starts(
+    supply: Supply,
+) -> None:
+    held = Counter((c.cooperative_code, c.certification) for c in supply.certifications)
+    assert set(held.values()) == {1}
+    for certification in supply.certifications:
+        if certification.valid_until is not None:
+            assert certification.valid_from < certification.valid_until, certification
