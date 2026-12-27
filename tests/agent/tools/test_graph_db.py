@@ -276,10 +276,10 @@ HOSTILE: list[Any] = [
         id="an-integer-of-5001-digits",
     ),
     pytest.param(
-        "RETURN 0.0 / 0.0 AS n", RESULT, '{"columns": ["n"], "rows": [["nan"]]}', id="a-nan"
+        "RETURN 0.0 / 0.0 AS n", RESULT, '{"columns": ["n"], "rows": [["NaN"]]}', id="a-nan"
     ),
     pytest.param(
-        "RETURN 1 / 0.0 AS n", RESULT, '{"columns": ["n"], "rows": [["inf"]]}', id="an-infinity"
+        "RETURN 1 / 0.0 AS n", RESULT, '{"columns": ["n"], "rows": [["Infinity"]]}', id="an-infinity"
     ),
     pytest.param(
         "RETURN [1, 2] AS a, [3] AS a", ERROR,

@@ -41,8 +41,12 @@ def test_to_json_rows() -> None:
         (Decimal("-1E+400"), "-1E+400"),
         pytest.param(10**309, "1" + "0" * 309, id="310-digits"),
         pytest.param(-(10**5000), "-1" + "0" * 5000, id="5001-digits"),
-        (float("inf"), "inf"),
-        (float("nan"), "nan"),
+        (float("inf"), "Infinity"),
+        (float("-inf"), "-Infinity"),
+        (-float("nan"), "NaN"),
+        (Decimal("-NaN"), "NaN"),
+        (Decimal("sNaN"), "NaN"),
+        (float("nan"), "NaN"),
     ],
 )
 def test_a_number_no_float_can_hold_becomes_its_text(value: object, text: str) -> None:

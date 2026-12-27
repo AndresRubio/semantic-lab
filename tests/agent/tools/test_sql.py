@@ -378,8 +378,8 @@ def test_a_value_no_json_holds_becomes_a_text() -> None:
     assert row == [
         "NaN",
         "Infinity",
-        "inf",
-        "nan",
+        "Infinity",
+        "NaN",
         "1 day, 0:00:00",
         1.5,
         "2025-03-18",
@@ -401,7 +401,7 @@ def test_a_json_cell_and_an_array_keep_their_structure_with_each_value_as_a_plai
 
     assert run(connection).rows == [
         [
-            {"k": 1.5, "on": True, "none": None, "list": [1, {"far": "inf"}]},
+            {"k": 1.5, "on": True, "none": None, "list": [1, {"far": "Infinity"}]},
             [1.5, 2, "NaN", "2025-03-18", "1 day, 0:00:00"],
             [[1, 2], [3, 4]],
             [],
