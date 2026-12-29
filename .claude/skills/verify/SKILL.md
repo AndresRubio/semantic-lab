@@ -73,8 +73,8 @@ SEMANTIC_LAB_OLLAMA_URL=http://127.0.0.1:PORT uv run --env-file tests/stack.env 
   python -m semantic_lab.commands.ask --profile sql "How many lots are there?"
 ```
 
-On 2026-12-27 `smoke`, `seed`, `graph`, `ontology` and `ask` exited 0. `questions` has not been
-seen to pass from this skill: the runs of that day shared the stack with another checkout.
+On 2026-12-27 `smoke`, `seed`, `graph`, `ontology` and `ask` exited 0. On 2026-12-29, on a fresh
+stack after `seed` and `graph`, `questions` exited 0 with 27 `ok` lines.
 
 For `ask`, leave the variable out to use a real model. A scripted one answers `POST /api/chat`
 with `{"message": {"content": CALL}}`, where `CALL` is a JSON text such as
