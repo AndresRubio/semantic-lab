@@ -546,6 +546,47 @@ One caution for the AWS step comes from its docs: its guardrail rewrites a name 
 to `{NAME}` before the model sees it, and its README measures the wrong answers that causes. A
 guardrail here should leave a question's literals alone.
 
+## Later: ideas from open-ontologies
+
+open-ontologies
+([`fabio-rovai/open-ontologies`](https://github.com/fabio-rovai/open-ontologies), read at
+release `v3.0.1` on 2026-12-31) is one Rust binary that reads documents into an RDF graph,
+reasons over OWL and validates against SHACL. Its README says it keeps a fact only when the
+sentence quoted for it is found in the document, and that its reasoner writes a certificate
+which a separate checker, proved in Lean 4, accepts or refuses. Running it is not a candidate.
+Building a graph from documents and a description-logic reasoner are non-goals here. It is
+also one person's project that changes fast: one author wrote 1,501 of its commits and the
+next contributor 55, and it went from `v2.0.0` on 2026-09-21 to `v3.0.0` on 2026-12-27.
+Nothing here has run it. Two of its ideas fit, both in unit 7's report. Neither is built or
+designed.
+
+1. Where the values of an answer came from. The rule about the quoted sentence has a
+   counterpart here: when `final_answer` is accepted, count how many of its values were in a
+   tool result of the same run. Unit 7 as designed reports whether an answer was right and
+   nothing about where its values came from, because a trace holds the size of each result
+   and never its rows (decision 14 of unit 6). The count would be made in the loop, which has
+   every result, and written to the trace beside `read_from_text`. The report could then tell
+   four cases apart: a right answer read from a result, a right answer the model worked out or
+   guessed, a wrong answer read from a result, where the query or the reading was wrong, and a
+   wrong answer whose values no result held. The same check gives the figure "The agent"
+   promises for mixed questions, whether a model carries the keys across: count the values of
+   a `cube_query` filter that were in an earlier result of the run. Its design has two things
+   to settle. `ToolResult` holds the text the model is shown and a count of its rows, so the
+   check either reads the values back from that text or the result carries them. And a small
+   count such as 3 can be in a result by chance, so the figure says more for a column of euros
+   or kilograms than for a count.
+2. Wrong answers after a cut result. open-ontologies asks of a slice of a graph whether it
+   still entails each claim made from it. A tool here cuts its result at 200 rows or 6,000
+   characters and the trace records `cut` for each call, so the report can count the wrong
+   answers of the runs in which a result was cut, with no change to the agent.
+
+Left out on purpose: its plans, blast radius reports and rollbacks for a change to an
+ontology, since this one has 14 classes and changes in a pull request under the checks of the
+`ontology` command. Two of its habits are here already. Its checker shares no code with its
+engine, and `tests/evals/test_reference_answers.py` recomputes every stored answer in plain
+Python from the in-memory dataset. It labels a figure it measured as measured, which
+`measured-facts.md` does for this lab.
+
 ## Later: AWS
 
 Nothing is designed here. Three constraints apply from the first unit so the later step stays
