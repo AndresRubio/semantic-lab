@@ -558,7 +558,9 @@ Building a graph from documents and a description-logic reasoner are non-goals h
 also one person's project that changes fast: one author wrote 1,501 of its commits and the
 next contributor 55, and it went from `v2.0.0` on 2026-09-21 to `v3.0.0` on 2026-12-27.
 Nothing here has run it. Two of its ideas fit, both in unit 7's report. Neither is built or
-designed.
+designed. The first has to be in place before unit 7's runs, or the runs are repeated: its
+count is made while a run still has its results, and a trace written before it cannot be
+completed later. The second reads what every trace already holds.
 
 1. Where the values of an answer came from. The rule about the quoted sentence has a
    counterpart here: when `final_answer` is accepted, count how many of its values were in a
@@ -570,11 +572,16 @@ designed.
    guessed, a wrong answer read from a result, where the query or the reading was wrong, and a
    wrong answer whose values no result held. The same check gives the figure "The agent"
    promises for mixed questions, whether a model carries the keys across: count the values of
-   a `cube_query` filter that were in an earlier result of the run. Its design has two things
-   to settle. `ToolResult` holds the text the model is shown and a count of its rows, so the
-   check either reads the values back from that text or the result carries them. And a small
-   count such as 3 can be in a result by chance, so the figure says more for a column of euros
-   or kilograms than for a count.
+   a `cube_query` filter that were in an earlier result of the run. That count has to leave
+   out a value the question itself gives, such as a year or a flag, which is in no result and
+   was never carried. Its design has three things to settle. `ToolResult` holds the text the
+   model is shown and a count of its rows, so the check either reads the values back from that
+   text or the result carries them. What makes two values the same is the second. The scorer's
+   tolerance and its reading of a text without regard to case live in `evals/`, which `agent/`
+   may not import (decision 16 of unit 6), so a loop that compares exactly counts a right
+   figure the model rounded as not read from a result. And a small count such as 3 can be in a
+   result by chance, so the figure says more for a column of euros or kilograms than for a
+   count.
 2. Wrong answers after a cut result. open-ontologies asks of a slice of a graph whether it
    still entails each claim made from it. A tool here cuts its result at 200 rows or 6,000
    characters and the trace records `cut` for each call, so the report can count the wrong
