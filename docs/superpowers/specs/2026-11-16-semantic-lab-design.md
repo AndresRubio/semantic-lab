@@ -555,8 +555,9 @@ reasons over OWL and validates against SHACL. Its README says it keeps a fact on
 sentence quoted for it is found in the document, and that its reasoner writes a certificate
 which a separate checker, proved in Lean 4, accepts or refuses. Running it is not a candidate.
 Building a graph from documents and a description-logic reasoner are non-goals here. It is
-also one person's project that changes fast: one author wrote 1,501 of its commits and the
-next contributor 55, and it went from `v2.0.0` on 2026-09-21 to `v3.0.0` on 2026-12-27.
+also one person's project that changes fast. GitHub's list of its contributors, read on
+2027-01-01, gives 1,719 commits by 32 contributors, 1,515 of them by one author and 55 by the
+next, and it went from `v2.0.0` on 2026-09-21 to `v3.0.0` on 2026-12-27.
 Nothing here has run it. Two of its ideas fit, both in unit 7's report. Neither is built or
 designed. The first has to be in place before unit 7's runs, or the runs are repeated: its
 count is made while a run still has its results, and a trace written before it cannot be
@@ -564,28 +565,37 @@ completed later. The second reads what every trace already holds.
 
 1. Where the values of an answer came from. The rule about the quoted sentence has a
    counterpart here: when `final_answer` is accepted, count how many of its values were in a
-   tool result of the same run. Unit 7 as designed reports whether an answer was right and
-   nothing about where its values came from, because a trace holds the size of each result
-   and never its rows (decision 14 of unit 6). The count would be made in the loop, which has
-   every result, and written to the trace beside `read_from_text`. The report could then tell
-   four cases apart: a right answer read from a result, a right answer the model worked out or
-   guessed, a wrong answer read from a result, where the query or the reading was wrong, and a
-   wrong answer whose values no result held. The same check gives the figure "The agent"
-   promises for mixed questions, whether a model carries the keys across: count the values of
-   a `cube_query` filter that were in an earlier result of the run. That count has to leave
-   out a value the question itself gives, such as a year or a flag, which is in no result and
-   was never carried. Its design has three things to settle. `ToolResult` holds the text the
-   model is shown and a count of its rows, so the check either reads the values back from that
-   text or the result carries them. What makes two values the same is the second. The scorer's
+   tool result of the same run. Unit 7 as designed records whether an answer was right and
+   which tools were called. It cannot say whether the answer's values were in what those
+   tools returned, because a trace holds the size of each result and never its rows
+   (decision 14 of unit 6). The count would be made in the loop, which has every result, and
+   written to the trace beside `read_from_text` as two numbers: the values of the answer and
+   those of them found in a result. The report sorts an answer by whether every one of its
+   values was found, which gives four cases: a right answer read whole from the results, a
+   right answer with a value the model worked out or guessed, a wrong answer read whole from
+   the results, where the query or the reading was wrong, and a wrong answer with a value no
+   result held. The same check gives the figure "The agent" promises for mixed questions,
+   whether a model carries the keys across: count the values of a `cube_query` filter that
+   were in an earlier result of the run. The three mixed questions filter on lot codes and
+   product codes, which their texts do not give. On other questions a filter can hold a value
+   the question itself gives, such as the `true` of `organic_at_harvest`, which is in no
+   result and was never carried, so the count is taken on mixed questions only or leaves such
+   a value out. Its design has four things to settle. `ToolResult` holds the text the model
+   is shown and a count of its rows, so the check either reads the values back from that text
+   or the result carries them. What makes two values the same is the second. The scorer's
    tolerance and its reading of a text without regard to case live in `evals/`, which `agent/`
    may not import (decision 16 of unit 6), so a loop that compares exactly counts a right
-   figure the model rounded as not read from a result. And a small count such as 3 can be in a
-   result by chance, so the figure says more for a column of euros or kilograms than for a
-   count.
+   figure the model rounded as not read from a result. The third is a value inside a cell. A
+   cell of `graph_query` can be a list or a map, and `taxonomy_search` gives the keys under a
+   concept as a list in `narrower`, so the design says whether a value found only there
+   counts as being in the result. And a small count such as 3 can be in a result by chance,
+   so the figure says more for a column of euros or kilograms than for a count.
 2. Wrong answers after a cut result. open-ontologies asks of a slice of a graph whether it
    still entails each claim made from it. A tool here cuts its result at 200 rows or 6,000
    characters and the trace records `cut` for each call, so the report can count the wrong
-   answers of the runs in which a result was cut, with no change to the agent.
+   answers among the runs in which a result was cut and among the runs in which none was,
+   with no change to the agent. It needs both, because the first figure alone does not show
+   that the cut made an answer wrong.
 
 Left out on purpose: its plans, blast radius reports and rollbacks for a change to an
 ontology, since this one has 14 classes and changes in a pull request under the checks of the
