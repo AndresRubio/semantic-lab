@@ -559,9 +559,12 @@ also one person's project that changes fast. GitHub's list of its contributors, 
 2027-01-01, gives 1,719 commits by 32 contributors, 1,515 of them by one author and 55 by the
 next, and it went from `v2.0.0` on 2026-09-21 to `v3.0.0` on 2026-12-27.
 Nothing here has run it. Two of its ideas fit, both in unit 7's report. Neither is built or
-designed. The first has to be in place before unit 7's runs, or the runs are repeated: its
-count is made while a run still has its results, and a trace written before it cannot be
-completed later. The second reads what every trace already holds.
+designed. The first is cheapest in place before unit 7's runs, because its count is made
+while a run still has its results. A trace written before it holds each call with its
+arguments and no result, so completing it later means sending those calls to the stores
+again, with no model. The seeded data should give the same results, except where a query
+with no order was cut. Nothing here has tried that. The second reads what every trace
+already holds.
 
 1. Where the values of an answer came from. The rule about the quoted sentence has a
    counterpart here: when `final_answer` is accepted, count how many of its values were in a
@@ -576,26 +579,32 @@ completed later. The second reads what every trace already holds.
    the results, where the query or the reading was wrong, and a wrong answer with a value no
    result held. The same check gives the figure "The agent" promises for mixed questions,
    whether a model carries the keys across: count the values of a `cube_query` filter that
-   were in an earlier result of the run. The three mixed questions filter on lot codes and
-   product codes, which their texts do not give. On other questions a filter can hold a value
-   the question itself gives, such as the `true` of `organic_at_harvest`, which is in no
-   result and was never carried, so the count is taken on mixed questions only or leaves such
-   a value out. Its design has four things to settle. `ToolResult` holds the text the model
-   is shown and a count of its rows, so the check either reads the values back from that text
-   or the result carries them. What makes two values the same is the second. The scorer's
-   tolerance and its reading of a text without regard to case live in `evals/`, which `agent/`
-   may not import (decision 16 of unit 6), so a loop that compares exactly counts a right
-   figure the model rounded as not read from a result. The third is a value inside a cell. A
-   cell of `graph_query` can be a list or a map, and `taxonomy_search` gives the keys under a
-   concept as a list in `narrower`, so the design says whether a value found only there
-   counts as being in the result. And a small count such as 3 can be in a result by chance,
-   so the figure says more for a column of euros or kilograms than for a count.
+   were in an earlier result of the run. That count sees a key the model made up or copied
+   wrong. A key the model left out is in no filter, so the figure needs a second count, of
+   the keys in the graph's result that the filter lacks. The three mixed questions filter on
+   lot codes and product codes, which their texts do not give. On other questions a filter
+   can hold a value the question itself gives, such as the `true` of `organic_at_harvest`,
+   which is in no result and was never carried, so the count is taken on mixed questions only
+   or leaves such a value out. The design of these counts has five things to settle.
+   `ToolResult` holds the text the model is shown and a count of its rows, so the check
+   either reads the values back from that text or the result carries them. What makes two
+   values the same is the second. The scorer's tolerance and its reading of a text without
+   regard to case live in `evals/`, which `agent/` may not import (decision 16 of unit 6), so
+   a loop that compares exactly counts a right figure the model rounded as not read from a
+   result. The third is a value inside a cell. A cell of `graph_query` can be a list or a
+   map, and `taxonomy_search` gives the keys under a concept as a list in `narrower`, so the
+   design says whether a value found only there counts as being in the result. The fourth is
+   which result and which column hold the keys a filter should have. And a small count such
+   as 3 can be in a result by chance, so the figure says more for a column of euros or
+   kilograms than for a count.
 2. Wrong answers after a cut result. open-ontologies asks of a slice of a graph whether it
    still entails each claim made from it. A tool here cuts its result at 200 rows or 6,000
    characters and the trace records `cut` for each call, so the report can count the wrong
    answers among the runs in which a result was cut and among the runs in which none was,
-   with no change to the agent. It needs both, because the first figure alone does not show
-   that the cut made an answer wrong.
+   with no change to the agent, by profile, model and question kind as its other counts are.
+   The two figures say whether cuts and wrong answers go together. They cannot say that a cut
+   made an answer wrong, because a cut falls where results are long, and a question with long
+   results may be harder for other reasons.
 
 Left out on purpose: its plans, blast radius reports and rollbacks for a change to an
 ontology, since this one has 14 classes and changes in a pull request under the checks of the
